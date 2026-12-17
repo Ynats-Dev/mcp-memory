@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block titre %}Version {{ sha }} — MCP Memory{% endblock %}
+{% block titre %}{{ _("Version {sha}", sha=sha) }} — MCP Memory{% endblock %}
 {% block contenu %}
-<nav class="fil-ariane"><a href="/admin/historique">Historique</a><span>/</span><span>{{ sha }}</span></nav>
+<nav class="fil-ariane"><a href="/admin/historique">{{ _("Historique") }}</a><span>/</span><span>{{ sha }}</span></nav>
 <header class="page-tete">
   <div>
-    <p class="surtitre">Version</p>
+    <p class="surtitre">{{ _("Version") }}</p>
     <h1><code>{{ sha }}</code></h1>
   </div>
 </header>

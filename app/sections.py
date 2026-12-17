@@ -11,6 +11,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from .i18n import _
+
 TITRE_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 CLOTURE_RE = re.compile(r"^\s*(```|~~~)")
 INTRO = "(début)"
@@ -88,7 +90,7 @@ def plan(contenu: str) -> str:
         retrait = "  " * max(0, s.niveau - base)
         n = tokens("\n".join(lignes[s.debut:s.fin]))
         sortie.append(f"{retrait}{s.numero}  {s.titre}  ({taille(n)})")
-    return "\n".join(sortie) or "(document sans titres)"
+    return "\n".join(sortie) or _("(document sans titres)")
 
 
 def trouver(contenu: str, cle: str) -> Section:
@@ -104,9 +106,9 @@ def trouver(contenu: str, cle: str) -> Section:
     if len(candidats) == 1:
         return candidats[0]
     if not candidats:
-        raise LookupError(f"Section « {cle} » introuvable. Plan du document :\n{plan(contenu)}")
+        raise LookupError(_("Section « {section} » introuvable. Plan du document :", section=cle) + f"\n{plan(contenu)}")
     liste = "\n".join(f"  {s.numero}  {s.titre}" for s in candidats[:15])
-    raise LookupError(f"« {cle} » désigne plusieurs sections ; préciser le numéro :\n{liste}")
+    raise LookupError(_("« {section} » désigne plusieurs sections ; préciser le numéro :", section=cle) + f"\n{liste}")
 
 
 def section_de_ligne(sections: list[Section], index: int) -> Section | None:

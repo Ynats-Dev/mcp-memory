@@ -1,18 +1,103 @@
 {% extends "espace.html" %}
+{% from "_sante.html" import titre_contradiction %}
 {% block onglet %}
+{% set bilan = bilan_sante() %}
+<p class="sante-bilan">
+  {% if bilan.a_corriger %}<span class="pastille ko">{{ _("{n} à corriger", n=bilan.a_corriger) }}</span>{% endif %}
+  {% if bilan.conseils %}<span class="pastille dispo">{{ _n("{n} conseil", "{n} conseils", bilan.conseils) }}</span>{% endif %}
+  {% if not bilan.a_corriger and not bilan.conseils %}<span class="pastille ok">{{ _("Tout est en ordre") }}</span>{% endif %}
+</p>
+
 <section class="carte">
-  <h2>Points à corriger et conseils</h2>
-  {% for p in projets if p.alertes %}
-    <h3 id="sante-{{ p.slug }}" class="sante-projet">{{ p.titre }}</h3>
+  <h2>{{ _("Contradictions entre documents") }}</h2>
+  {% if contradictions %}
     <ul class="sante">
-    {% for a in p.alertes %}
-      <li class="{{ a.niveau }}"><span class="pastille {{ 'ko' if a.niveau == 'important' else 'dispo' }}">{{ 'À corriger' if a.niveau == 'important' else 'Conseil' }}</span>
-        <a href="/doc/{{ a.chemin }}"><code>{{ a.chemin }}</code></a> : {{ a.message }}</li>
+    {% for c in contradictions %}
+      <li class="ligne-sante">
+        <span class="pastille ko">{{ _("À corriger") }}</span>
+        <div class="ligne-sante-texte">
+          <span>{{ titre_contradiction(c) }}</span>
+          <ul class="sante-valeurs">
+          {% for valeur, chemins in c.valeurs %}
+            <li><code>{{ valeur }}</code> {{ _("dans") }} {% for ch in chemins %}<a href="/doc/{{ ch }}"><code>{{ ch }}</code></a>{{ ', ' if not loop.last }}{% endfor %}</li>
+          {% endfor %}
+          </ul>
+        </div>
+        <div class="ligne-sante-actions">
+          <form method="post" action="/contradictions/ignorer"
+                data-confirmer="{{ _("Elle ne sera plus signalée, ni ici ni à Claude, tant qu'aucune autre valeur n'apparaît. Sinon, corriger le document faux.") }}"
+                data-confirmer-titre="{{ _('Les {n} valeurs sont justes ?', n=c.valeurs|length) }}" data-confirmer-bouton="{{ _('Ne plus signaler') }}">
+            <input type="hidden" name="cle" value="{{ c.cle }}">
+            <button class="petit" data-bulle="{{ _('Les valeurs sont toutes justes (deux cartes réseau, par exemple)') }}">{{ _("Ce n'est pas une erreur") }}</button></form>
+        </div>
+      </li>
     {% endfor %}
     </ul>
   {% else %}
-    <p><span class="pastille ok">OK</span> Aucun point à signaler.</p>
-  {% endfor %}
-  <p class="note">Contrôles : fiche résumé présente et courte, documents longs découpés en sections, sections de moins de ~3k tokens, pas de dérive en journal (« 🆕 », titres datés, tâches cochées accumulées), renvois entre documents valides. Les archives ne sont pas contrôlées.</p>
+    <p><span class="pastille ok">OK</span> {{ _("Aucune contradiction relevée.") }}</p>
+  {% endif %}
+  {% if normales %}
+  <details class="normales">
+    <summary>{{ _n("{n} contradiction classée comme normale", "{n} contradictions classées comme normales", normales|length) }}</summary>
+    <ul class="sante">
+    {% for e in normales %}
+      <li class="ligne-sante">
+        <span class="pastille">{{ _("Normale") }}</span>
+        <div class="ligne-sante-texte">
+          <span><strong>{{ e.sujet }}</strong> : {{ e.valeurs|join(' · ') }}</span>
+          <span class="ligne-sante-message">{% if e.raison %}{{ e.raison }} — {% endif %}{{ _("par {auteur}, le {date}", auteur=e.par, date=e.le|date_fr(false)) }}</span>
+        </div>
+        <div class="ligne-sante-actions">
+          <form method="post" action="/contradictions/retablir"><input type="hidden" name="cle" value="{{ e.cle }}">
+            <button class="petit">{{ _("Signaler à nouveau") }}</button></form>
+        </div>
+      </li>
+    {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  <p class="note">{{ _m("Les noms de machines sont appris des paires écrites {paire} et de l'intitulé de leur ligne de tableau. Signalé : un même nom avec deux adresses du même réseau /24, ou une même adresse déclarée pour deux noms d'hôte. Des adresses dans deux réseaux différents (LAN et VPN) sont normales. Les archives ne sont pas contrôlées.", paire='<code>`'|safe ~ _('nom') ~ '` / `'|safe ~ _('adresse IP') ~ '`</code>'|safe) }}</p>
 </section>
+
+<section class="carte">
+  <h2>{{ _("Points à corriger et conseils") }}</h2>
+  {% for p in projets if p.alertes %}
+    <h3 id="sante-{{ p.slug }}" class="sante-projet">{{ p.titre }}</h3>
+    <ul class="sante">
+    {% for a in p.alertes|sort(attribute='niveau', reverse=true) %}
+      {% set conteneur = a.chemin.rsplit('/', 1)[0] %}
+      <li class="ligne-sante {{ a.niveau }}">
+        <span class="pastille {{ 'ko' if a.niveau == 'important' else 'dispo' }}">{{ _('À corriger') if a.niveau == 'important' else _('Conseil') }}</span>
+        <div class="ligne-sante-texte">
+          {% if a.genre == 'resume_absent' %}<code>{{ a.chemin }}</code>{% else %}<a href="/doc/{{ a.chemin }}"><code>{{ a.chemin }}</code></a>{% endif %}
+          <span class="ligne-sante-message">{{ a.message }}</span>
+        </div>
+        <div class="ligne-sante-actions">
+          {% if a.genre == 'resume_absent' %}
+            <a class="bouton petit" href="/nouveau?projet={{ conteneur }}&amp;nom=resume">{{ _("Créer la fiche") }}</a>
+          {% elif a.genre == 'a_reverifier' %}
+            <form method="post" action="/verifier/{{ a.chemin }}"><input type="hidden" name="retour" value="/admin/memoire/sante#sante-{{ p.slug }}">
+              <button class="petit">{{ _("Marquer comme vérifié") }}</button></form>
+            <a class="bouton petit" href="/doc/{{ a.chemin }}">{{ _("Relire") }}</a>
+          {% else %}
+            <a class="bouton petit" href="/editer/{{ a.chemin }}">{{ _("Modifier") }}</a>
+          {% endif %}
+        </div>
+      </li>
+    {% endfor %}
+    </ul>
+  {% else %}
+    <p><span class="pastille ok">OK</span> {{ _("Aucun point à signaler.") }}</p>
+  {% endfor %}
+  <p class="note">{{ _("Contrôles : fiche résumé présente et courte, documents longs découpés en sections, sections de moins de ~3k tokens, pas de dérive en journal (« 🆕 », titres datés, tâches cochées accumulées), renvois entre documents valides, documents ni modifiés ni confirmés depuis plus de {n} jours (hors décisions et directives). Les archives ne sont pas contrôlées.", n=delai_verification) }}</p>
+</section>
+{% if fait %}
+<script nonce="{{ csp_nonce(request) }}">
+document.addEventListener("DOMContentLoaded", function () {
+  UI.notifier({{ fait|tojson }});
+  var url = new URL(location.href); url.searchParams.delete("fait");
+  history.replaceState(null, "", url.pathname + url.search + url.hash);
+});
+</script>
+{% endif %}
 {% endblock %}

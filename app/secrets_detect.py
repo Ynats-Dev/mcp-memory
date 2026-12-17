@@ -9,14 +9,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .i18n import N_, _
+
 MOTIFS_DIRECTS = [
-    ("clé privée", re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
-    ("jeton JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
-    ("clé AWS", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
-    ("jeton GitHub", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
-    ("jeton Slack", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
-    ("clé d'API (sk-…)", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}")),
-    ("clé Google", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    (N_("clé privée"), re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")),
+    (N_("jeton JWT"), re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    (N_("clé AWS"), re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    (N_("jeton GitHub"), re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b")),
+    (N_("jeton Slack"), re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
+    (N_("clé d'API (sk-…)"), re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{24,}")),
+    (N_("clé Google"), re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
 ]
 DSN = re.compile(r"\b[a-z][a-z0-9+.-]*://([^\s:/@`'\"<>]+):([^\s@/`'\"<>]+)@")
 AFFECTATION = re.compile(
@@ -36,9 +38,10 @@ MODELES = re.compile(
 class Secret:
     type: str
     extrait: str  # valeur masquée, jamais la valeur complète
+    cle: str = ""  # nom de la variable, pour « valeur de {cle} »
 
     def __str__(self) -> str:
-        return f"{self.type} ({self.extrait})"
+        return f"{_(self.type, cle=self.cle)} ({self.extrait})"
 
 
 def _masquer(valeur: str) -> str:
@@ -71,14 +74,14 @@ def detecter(texte: str) -> list[tuple[Secret, str]]:
     for m in DSN.finditer(texte):
         mdp = m.group(2)
         if not _modele(mdp):
-            trouves.append((Secret("mot de passe dans une adresse de connexion", _masquer(mdp)), mdp))
+            trouves.append((Secret(N_("mot de passe dans une adresse de connexion"), _masquer(mdp)), mdp))
     for m in AFFECTATION.finditer(texte):
         cle, valeur = m.group(1), m.group(2)
         if not _modele(valeur) and _plausible(valeur):
-            trouves.append((Secret(f"valeur de {cle}", _masquer(valeur)), valeur))
+            trouves.append((Secret(N_("valeur de {cle}"), _masquer(valeur), cle), valeur))
     for m in BEARER.finditer(texte):
         if not _modele(m.group(1)) and _plausible(m.group(1)):
-            trouves.append((Secret("jeton Bearer", _masquer(m.group(1))), m.group(1)))
+            trouves.append((Secret(N_("jeton Bearer"), _masquer(m.group(1))), m.group(1)))
     return trouves
 
 

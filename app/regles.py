@@ -28,21 +28,23 @@ from dataclasses import asdict, dataclass
 
 import yaml
 
+from . import i18n
+from .i18n import N_, _
 from .store import ErreurContexte, Store
 
 FICHIER = ".regles.yml"
 EVENEMENT = "PreToolUse"
 CHAMPS = {
-    "commande": "la commande (Bash)",
-    "fichier": "le chemin du fichier (Write, Edit, Read…)",
-    "contenu": "le texte écrit (Write, Edit)",
-    "tout": "toute l'entrée de l'outil",
+    "commande": N_("la commande (Bash)"),
+    "fichier": N_("le chemin du fichier (Write, Edit, Read…)"),
+    "contenu": N_("le texte écrit (Write, Edit)"),
+    "tout": N_("toute l'entrée de l'outil"),
 }
 DECISIONS = {
-    "deny": "Refuser",
-    "ask": "Demander confirmation",
-    "allow": "Autoriser sans demander",
-    "contexte": "Ajouter une consigne pour Claude",
+    "deny": N_("Refuser"),
+    "ask": N_("Demander confirmation"),
+    "allow": N_("Autoriser sans demander"),
+    "contexte": N_("Ajouter une consigne pour Claude"),
 }
 FORCE = {"allow": 1, "ask": 2, "deny": 3}
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
@@ -61,66 +63,64 @@ SIGNATURE = (r"(git\b.*\b(commit|tag|notes|merge|rebase)|gh\s+(pr|issue|release)
              r"|--author[= ]+[\"']?[^\"']*claude)")
 ECRITURE = "Write|Edit|MultiEdit|NotebookEdit"
 # Message de commit qui commence (après un éventuel préfixe « feat: ») par un verbe anglais courant :
-# après -m / --message, ou en première ligne d'un heredoc (-F - <<'EOF').
+# après -m / --message, ou en première ligne d'un heredoc (-F - <<'EOF'). Le verbe ne doit pas être lui-même
+# un préfixe (« fix: », « refactor(x): ») : sinon « fix: corriger… », en français, serait refusé.
 COMMIT_ANGLAIS = (r"\bgit\b[\s\S]*?\bcommit\b[\s\S]*?(\s-[a-zA-Z]*m\s*|--message[= ]|<<-?\s*['\"]?\w+['\"]?\s*\n)\s*[\"']?"
                   r"((feat|fix|docs|chore|refactor|style|test|perf|ci|build)(\([^)]*\))?!?:\s*)?"
                   r"(add|adds|added|fix|fixes|fixed|update|updates|updated|remove|removes|removed|refactor|"
                   r"implement|implements|improve|improves|create|creates|delete|deletes|bump|revert|rename|"
-                  r"move|use|make|allow|enable|disable|handle|prevent|ensure|introduce|initial)\b")
+                  r"move|use|make|allow|enable|disable|handle|prevent|ensure|introduce|initial)\b(?!(\([^)]*\))?!?:)")
 ACTIONS = {
-    "push": {"libelle": "pousser du code (git push)", "cible": "vers un dépôt contenant", "cible_facultative": True,
+    "push": {"libelle": N_("pousser du code (git push)"), "cible": N_("vers un dépôt contenant"), "cible_facultative": True,
              "outil": "Bash", "champ": "commande", "motif": PUSH},
-    "push-force": {"libelle": "forcer un push (git push --force)", "cible": None, "outil": "Bash",
+    "push-force": {"libelle": N_("forcer un push (git push --force)"), "cible": None, "outil": "Bash",
                    "champ": "commande", "motif": PUSH_BASE + r"(\s.*)?\s(--force\S*|-f|\+\S+)(\s|$)"},
-    "signature": {"libelle": "signer un commit ou une PR au nom de Claude", "cible": None, "outil": "Bash",
+    "signature": {"libelle": N_("signer un commit ou une PR au nom de Claude"), "cible": None, "outil": "Bash",
                   "champ": "commande", "motif": SIGNATURE},
-    "commit-anglais": {"libelle": "écrire un message de commit en anglais", "cible": None, "outil": "Bash",
+    "commit-anglais": {"libelle": N_("écrire un message de commit en anglais"), "cible": None, "outil": "Bash",
                        "champ": "commande", "motif": COMMIT_ANGLAIS},
-    "commande": {"libelle": "lancer une commande contenant", "cible": "texte de la commande", "outil": "Bash",
+    "commande": {"libelle": N_("lancer une commande contenant"), "cible": N_("texte de la commande"), "outil": "Bash",
                  "champ": "commande", "motif": ""},
-    "suppression": {"libelle": "supprimer des fichiers (rm)", "cible": None, "outil": "Bash",
+    "suppression": {"libelle": N_("supprimer des fichiers (rm)"), "cible": None, "outil": "Bash",
                     "champ": "commande", "motif": r"(^|[;&|(]\s*|\s)(sudo\s+)?rm\s"},
-    "installation": {"libelle": "installer des paquets (npm, pip, brew…)", "cible": None, "outil": "Bash",
+    "installation": {"libelle": N_("installer des paquets (npm, pip, brew…)"), "cible": None, "outil": "Bash",
                      "champ": "commande",
                      "motif": r"\b(npm|pnpm|yarn|bun|pip3?|uv|brew|apt(-get)?|gem|cargo)\s+(install|add|i)\b"},
-    "modifier": {"libelle": "modifier un fichier dont le chemin contient", "cible": "partie du chemin",
+    "modifier": {"libelle": N_("modifier un fichier dont le chemin contient"), "cible": N_("partie du chemin"),
                  "outil": ECRITURE, "champ": "fichier", "motif": ""},
-    "lire": {"libelle": "lire un fichier dont le chemin contient", "cible": "partie du chemin",
+    "lire": {"libelle": N_("lire un fichier dont le chemin contient"), "cible": N_("partie du chemin"),
              "outil": "Read", "champ": "fichier", "motif": ""},
-    "ecrire-texte": {"libelle": "écrire un texte contenant", "cible": "texte", "outil": ECRITURE,
+    "ecrire-texte": {"libelle": N_("écrire un texte contenant"), "cible": N_("texte"), "outil": ECRITURE,
                      "champ": "contenu", "motif": ""},
-    "outil-mcp": {"libelle": "utiliser un outil MCP dont le nom contient", "cible": "nom du serveur ou de l'outil",
+    "outil-mcp": {"libelle": N_("utiliser un outil MCP dont le nom contient"), "cible": N_("nom du serveur ou de l'outil"),
                   "outil": "", "champ": "tout", "motif": ""},
 }
-DECISIONS_SIMPLES = {"deny": "le bloquer", "ask": "me demander", "allow": "l'autoriser sans demander",
-                     "contexte": "lui rappeler une consigne"}
+DECISIONS_SIMPLES = {"deny": N_("le bloquer"), "ask": N_("me demander"), "allow": N_("l'autoriser sans demander"),
+                     "contexte": N_("lui rappeler une consigne")}
 
 # Règles prêtes à l'emploi (mode simple : un interrupteur chacune)
 MODELES = [
-    {"id": "git-signature-claude", "nom": "Jamais de commit ni de PR signé Claude", "action": "signature",
-     "decision": "deny", "message": "Directive globale : commits, tags et PR sous l'identité Git de "
-     "l'utilisateur, jamais au nom de Claude. Retirer « Co-Authored-By: Claude », « Generated with Claude "
-     "Code » ou l'auteur Claude, puis relancer.",
-     "aide": "Ce qui part sur GitHub ou ailleurs reste à votre nom."},
-    {"id": "commit-langue", "nom": "Messages de commit toujours dans ma langue", "action": "commit-anglais",
-     "decision": "deny", "message": "Directive globale : les messages de commit (et descriptions de PR) "
-     "sont rédigés dans la langue de l'utilisateur (français). Réécrire le message en français, puis relancer.",
-     "aide": "Un message de commit en anglais (« Add… », « feat: Fix… ») est refusé et réécrit."},
-    {"id": "git-push", "nom": "Me demander avant chaque git push", "action": "push", "decision": "ask",
-     "message": "Directive globale : aucun git push sans l'accord explicite de l'utilisateur.",
-     "aide": "Rien n'est publié sans votre accord."},
-    {"id": "git-push-force", "nom": "Bloquer les push forcés", "action": "push-force", "decision": "deny",
-     "message": "Push forcé interdit : il réécrit l'historique distant.",
-     "aide": "Évite d'écraser l'historique d'un dépôt partagé."},
-    {"id": "suppression-fichiers", "nom": "Me demander avant de supprimer des fichiers", "action": "suppression",
-     "decision": "ask", "message": "Suppression de fichiers : confirmation requise.",
-     "aide": "Toute commande rm passe par vous."},
-    {"id": "fichiers-env", "nom": "Me demander avant de modifier un fichier .env", "action": "modifier",
-     "cible": ".env", "decision": "ask", "message": "Fichier de configuration sensible (.env) : confirmation requise.",
-     "aide": "Les fichiers de secrets ne changent pas sans vous."},
-    {"id": "installation-paquets", "nom": "Me demander avant d'installer des paquets", "action": "installation",
-     "decision": "ask", "message": "Installation de paquets : confirmation requise.",
-     "aide": "npm, pip, brew… ne s'exécutent qu'avec votre accord."},
+    {"id": "git-signature-claude", "nom": N_("Jamais de commit ni de PR signé Claude"), "action": "signature",
+     "decision": "deny", "message": N_("Directive globale : commits, tags et PR sous l'identité Git de l'utilisateur, jamais au nom de Claude. Retirer « Co-Authored-By: Claude », « Generated with Claude Code » ou l'auteur Claude, puis relancer."),
+     "aide": N_("Ce qui part sur GitHub ou ailleurs reste à votre nom.")},
+    {"id": "commit-langue", "nom": N_("Messages de commit toujours dans ma langue"), "action": "commit-anglais",
+     "decision": "deny", "message": N_("Directive globale : les messages de commit (et descriptions de PR) sont rédigés dans la langue de l'utilisateur (français). Réécrire le message en français, puis relancer."),
+     "aide": N_("Un message de commit en anglais (« Add… », « feat: Fix… ») est refusé et réécrit.")},
+    {"id": "git-push", "nom": N_("Me demander avant chaque git push"), "action": "push", "decision": "ask",
+     "message": N_("Directive globale : aucun git push sans l'accord explicite de l'utilisateur."),
+     "aide": N_("Rien n'est publié sans votre accord.")},
+    {"id": "git-push-force", "nom": N_("Bloquer les push forcés"), "action": "push-force", "decision": "deny",
+     "message": N_("Push forcé interdit : il réécrit l'historique distant."),
+     "aide": N_("Évite d'écraser l'historique d'un dépôt partagé.")},
+    {"id": "suppression-fichiers", "nom": N_("Me demander avant de supprimer des fichiers"), "action": "suppression",
+     "decision": "ask", "message": N_("Suppression de fichiers : confirmation requise."),
+     "aide": N_("Toute commande rm passe par vous.")},
+    {"id": "fichiers-env", "nom": N_("Me demander avant de modifier un fichier .env"), "action": "modifier",
+     "cible": ".env", "decision": "ask", "message": N_("Fichier de configuration sensible (.env) : confirmation requise."),
+     "aide": N_("Les fichiers de secrets ne changent pas sans vous.")},
+    {"id": "installation-paquets", "nom": N_("Me demander avant d'installer des paquets"), "action": "installation",
+     "decision": "ask", "message": N_("Installation de paquets : confirmation requise."),
+     "aide": N_("npm, pip, brew… ne s'exécutent qu'avec votre accord.")},
 ]
 MODELES_GIT = ("git-push", "git-signature-claude")
 
@@ -129,10 +129,10 @@ def depuis_action(action: str, cible: str = "") -> tuple[str, str, str]:
     """(outil, champ, motif) correspondant à une action du mode simple."""
     a = ACTIONS.get(action)
     if not a:
-        raise ErreurContexte("Choisir ce que Claude veut faire.")
+        raise ErreurContexte(_("Choisir ce que Claude veut faire."))
     cible = (cible or "").strip()
     if a["cible"] and not cible and not a.get("cible_facultative"):
-        raise ErreurContexte(f"Préciser : {a['cible']}.")
+        raise ErreurContexte(_("Préciser : {quoi}.", quoi=_(a["cible"])))
     if not a["cible"]:
         cible = ""
     texte = re.escape(cible)
@@ -144,12 +144,24 @@ def depuis_action(action: str, cible: str = "") -> tuple[str, str, str]:
 
 
 def phrase(r: "Regle") -> str:
-    """La règle en clair : « Quand Claude veut … : me demander »."""
+    """La règle en clair, dans la langue en cours : « Quand Claude veut … : me demander »."""
     if r.action in ACTIONS:
         a = ACTIONS[r.action]
         cible = f" « {r.cible} »" if r.cible else ""
-        return f"Quand Claude veut {a['libelle']}{cible} : {DECISIONS_SIMPLES[r.decision]}"
+        return _("Quand Claude veut {action}{cible} : {decision}", action=_(a["libelle"]), cible=cible,
+                 decision=_(DECISIONS_SIMPLES[r.decision]))
     return r.nom
+
+
+def phrase_serveur(r: "Regle") -> str:
+    """La règle en clair dans la langue du serveur : nom enregistré d'une règle du mode simple."""
+    with i18n.en(i18n.LANGUE_SERVEUR):
+        return phrase(r)
+
+
+def message_defaut(nom: str) -> str:
+    """Message d'une règle du mode simple laissé vide (transmis à Claude)."""
+    return i18n.serveur("Règle « {nom} ».", nom=nom)
 
 
 @dataclass
@@ -186,29 +198,29 @@ def valider(donnees: dict) -> Regle:
         if not ACTIONS[r.action]["cible"]:
             r.cible = ""
         if r.decision not in DECISIONS:
-            raise ErreurContexte(f"Décision inconnue : {r.decision}.")
-        r.nom = r.nom or phrase(r)[:120]
+            raise ErreurContexte(_("Décision inconnue : {decision}.", decision=r.decision))
+        r.nom = r.nom or phrase_serveur(r)[:120]
         if not r.message and r.decision != "contexte":
-            r.message = f"Règle « {r.nom} »."
+            r.message = message_defaut(r.nom)
     if not ID_RE.match(r.id):
-        raise ErreurContexte("Identifiant de règle invalide : minuscules, chiffres et tirets (ex. « git-push »).")
+        raise ErreurContexte(_("Identifiant de règle invalide : minuscules, chiffres et tirets (ex. « git-push »)."))
     if not r.nom:
-        raise ErreurContexte("Donner un nom à la règle.")
+        raise ErreurContexte(_("Donner un nom à la règle."))
     if r.champ not in CHAMPS:
-        raise ErreurContexte(f"Champ inconnu : {r.champ}.")
+        raise ErreurContexte(_("Champ inconnu : {champ}.", champ=r.champ))
     if r.decision not in DECISIONS:
-        raise ErreurContexte(f"Décision inconnue : {r.decision}.")
+        raise ErreurContexte(_("Décision inconnue : {decision}.", decision=r.decision))
     if r.decision == "contexte" and not r.message:
-        raise ErreurContexte("Écrire la consigne à rappeler à Claude.")
+        raise ErreurContexte(_("Écrire la consigne à rappeler à Claude."))
     if r.decision in ("deny", "ask") and not r.message:
-        raise ErreurContexte("Indiquer un message : il explique la décision à Claude (et à vous).")
+        raise ErreurContexte(_("Indiquer un message : il explique la décision à Claude (et à vous)."))
     for nom, motif in (("outil", r.outil or ".*"), ("motif", r.motif or ".*")):
         if len(motif) > MAX_MOTIF:
-            raise ErreurContexte(f"Expression « {nom} » trop longue ({MAX_MOTIF} caractères maximum).")
+            raise ErreurContexte(_("Expression « {nom} » trop longue ({n} caractères maximum).", nom=nom, n=MAX_MOTIF))
         try:
             re.compile(motif)
         except re.error as e:
-            raise ErreurContexte(f"Expression « {nom} » invalide : {e}.") from None
+            raise ErreurContexte(_("Expression « {nom} » invalide : {erreur}.", nom=nom, erreur=e)) from None
     return r
 
 
@@ -231,7 +243,7 @@ def lire(store: Store) -> list[Regle]:
     except FileNotFoundError:
         return []
     except yaml.YAMLError as e:
-        raise ErreurContexte(f"Fichier {FICHIER} illisible : {e}") from None
+        raise ErreurContexte(_("Fichier {fichier} illisible : {erreur}", fichier=FICHIER, erreur=e)) from None
     regles = []
     for d in brut if isinstance(brut, list) else []:
         try:
@@ -243,7 +255,7 @@ def lire(store: Store) -> list[Regle]:
 
 def _ecrire(store: Store, regles: list[Regle], message: str, auteur: str) -> str | None:
     if len(regles) > MAX_REGLES:
-        raise ErreurContexte(f"{MAX_REGLES} règles maximum.")
+        raise ErreurContexte(_("{n} règles maximum.", n=MAX_REGLES))
     f = store.docs / FICHIER
     tmp = f.with_suffix(".tmp")
     tmp.write_text(yaml.safe_dump([asdict(r) for r in regles], allow_unicode=True, sort_keys=False),
@@ -259,16 +271,16 @@ def enregistrer(store: Store, donnees: dict, ancien_id: str | None = None, auteu
         regles = lire(store)
         if ancien_id:
             if not any(r.id == ancien_id for r in regles):
-                raise ErreurContexte(f"La règle « {ancien_id} » n'existe pas.")
+                raise ErreurContexte(_("La règle « {id} » n'existe pas.", id=ancien_id))
             if regle.id != ancien_id and any(r.id == regle.id for r in regles):
-                raise ErreurContexte(f"Une règle « {regle.id} » existe déjà.")
+                raise ErreurContexte(_("Une règle « {id} » existe déjà.", id=regle.id))
             regles = [regle if r.id == ancien_id else r for r in regles]
-            message = f"Règle modifiée : {regle.id}"
+            message = i18n.serveur("Règle modifiée : {id}", id=regle.id)
         else:
             if any(r.id == regle.id for r in regles):
-                raise ErreurContexte(f"Une règle « {regle.id} » existe déjà.")
+                raise ErreurContexte(_("Une règle « {id} » existe déjà.", id=regle.id))
             regles.append(regle)
-            message = f"Règle ajoutée : {regle.id}"
+            message = i18n.serveur("Règle ajoutée : {id}", id=regle.id)
         return regle, _ecrire(store, regles, message, auteur)
 
 
@@ -276,8 +288,8 @@ def supprimer(store: Store, id_: str, auteur: str = "inconnu") -> str | None:
     with store.verrou():
         regles = lire(store)
         if not any(r.id == id_ for r in regles):
-            raise ErreurContexte(f"La règle « {id_} » n'existe pas.")
-        return _ecrire(store, [r for r in regles if r.id != id_], f"Règle supprimée : {id_}", auteur)
+            raise ErreurContexte(_("La règle « {id} » n'existe pas.", id=id_))
+        return _ecrire(store, [r for r in regles if r.id != id_], i18n.serveur("Règle supprimée : {id}", id=id_), auteur)
 
 
 def basculer(store: Store, id_: str, auteur: str = "inconnu") -> Regle:
@@ -285,9 +297,9 @@ def basculer(store: Store, id_: str, auteur: str = "inconnu") -> Regle:
         regles = lire(store)
         cible = next((r for r in regles if r.id == id_), None)
         if not cible:
-            raise ErreurContexte(f"La règle « {id_} » n'existe pas.")
+            raise ErreurContexte(_("La règle « {id} » n'existe pas.", id=id_))
         cible.actif = not cible.actif
-        _ecrire(store, regles, f"Règle {'activée' if cible.actif else 'désactivée'} : {id_}", auteur)
+        _ecrire(store, regles, (i18n.serveur("Règle activée : {id}", id=id_) if cible.actif else i18n.serveur("Règle désactivée : {id}", id=id_)), auteur)
         return cible
 
 
@@ -295,7 +307,7 @@ def ordonner(store: Store, ids: list[str], auteur: str = "inconnu") -> None:
     with store.verrou():
         regles = {r.id: r for r in lire(store)}
         ordre = [regles.pop(i) for i in dict.fromkeys(ids) if i in regles] + list(regles.values())
-        _ecrire(store, ordre, "Réorganisation des règles", auteur)
+        _ecrire(store, ordre, i18n.serveur("Réorganisation des règles"), auteur)
 
 
 def creer_simple(store: Store, action: str, cible: str, decision: str, message: str = "",
@@ -305,14 +317,14 @@ def creer_simple(store: Store, action: str, cible: str, decision: str, message: 
         regles = lire(store)
         brouillon = Regle(id="x", nom="", action=action, cible=cible, decision=decision)
         if action not in ACTIONS:
-            raise ErreurContexte("Choisir ce que Claude veut faire.")
+            raise ErreurContexte(_("Choisir ce que Claude veut faire."))
         if decision not in DECISIONS:
-            raise ErreurContexte("Choisir ce qui doit se passer.")
-        nom = phrase(brouillon)[:120]
+            raise ErreurContexte(_("Choisir ce qui doit se passer."))
+        nom = phrase_serveur(brouillon)[:120]
         donnees = dict(id=identifiant_libre(regles, f"{action} {cible}"), nom=nom, action=action, cible=cible,
                        decision=decision, message=message, actif=True)
         regle = valider(donnees)
-        _ecrire(store, regles + [regle], f"Règle ajoutée : {regle.id}", auteur)
+        _ecrire(store, regles + [regle], i18n.serveur("Règle ajoutée : {id}", id=regle.id), auteur)
         return regle
 
 
@@ -320,16 +332,16 @@ def basculer_modele(store: Store, id_: str, auteur: str = "inconnu") -> Regle:
     """Interrupteur d'une règle prête à l'emploi : l'ajoute si absente, sinon l'active / désactive."""
     modele = next((m for m in MODELES if m["id"] == id_), None)
     if not modele:
-        raise ErreurContexte(f"Modèle inconnu : {id_}.")
+        raise ErreurContexte(_("Modèle inconnu : {id}.", id=id_))
     with store.verrou():
         regles = lire(store)
         existante = next((r for r in regles if r.id == id_), None)
         if existante:
             existante.actif = not existante.actif
-            _ecrire(store, regles, f"Règle {'activée' if existante.actif else 'désactivée'} : {id_}", auteur)
+            _ecrire(store, regles, (i18n.serveur("Règle activée : {id}", id=id_) if existante.actif else i18n.serveur("Règle désactivée : {id}", id=id_)), auteur)
             return existante
         regle = valider({k: v for k, v in modele.items() if k != "aide"})
-        _ecrire(store, regles + [regle], f"Règle ajoutée : {id_}", auteur)
+        _ecrire(store, regles + [regle], i18n.serveur("Règle ajoutée : {id}", id=id_), auteur)
         return regle
 
 
@@ -341,7 +353,7 @@ def ajouter_regles_git(store: Store, auteur: str = "inconnu") -> int:
         nouvelles = [valider({k: v for k, v in m.items() if k != "aide"}) for m in MODELES
                      if m["id"] in MODELES_GIT and m["id"] not in existants]
         if nouvelles:
-            _ecrire(store, regles + nouvelles, "Règles Git recommandées ajoutées", auteur)
+            _ecrire(store, regles + nouvelles, i18n.serveur("Règles Git recommandées ajoutées"), auteur)
         return len(nouvelles)
 
 
@@ -380,9 +392,10 @@ def evaluer(regles: list[Regle], outil: str, commande: str = "", fichier: str = 
     if decisives:
         decision = max((r.decision for r in decisives), key=FORCE.get)
         sortie["permissionDecision"] = decision
-        raisons = [r.message or r.nom for r in decisives if r.decision == decision]
+        # Textes des règles prêtes à l'emploi traduits dans la langue du serveur (enregistrés en français).
+        raisons = [i18n.serveur(r.message or r.nom) for r in decisives if r.decision == decision]
         sortie["permissionDecisionReason"] = " ".join(dict.fromkeys(raisons))
-    contextes = [r.message for r in declenchees if r.decision == "contexte"]
+    contextes = [i18n.serveur(r.message) for r in declenchees if r.decision == "contexte"]
     if contextes:
         sortie["additionalContext"] = "\n".join(dict.fromkeys(contextes))
     return {"hookSpecificOutput": sortie}, declenchees

@@ -4,3 +4,6 @@ __pycache__/
 import/
 work/
 .maj/
+depots-autorises
+.pytest_cache/
+.venv/

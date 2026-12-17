@@ -1,14 +1,13 @@
 {% extends "espace.html" %}
 {% block actions %}
 <a class="bouton primaire" href="/nouveau?projet=procedures">
-  <svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg>Nouvelle procédure</a>
+  <svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg>{{ _("Nouvelle procédure") }}</a>
 {% endblock %}
 {% block onglet %}
 <div class="bandeau-directives">
   <svg viewBox="0 0 24 24" class="ic"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
-  <span>Savoir-faire réutilisables (« pour faire X : étapes 1, 2, 3 »). Le <strong>titre</strong> de chaque procédure
-    est transmis à Claude à chaque connexion ; Claude lit la procédure avant d'effectuer la tâche qu'elle couvre.
-    Donnez des titres explicites. Une règle « toujours / jamais » va plutôt dans les <a href="/claude/directives">directives</a>.</span>
+  <span>{{ _m("Savoir-faire réutilisables (« pour faire X : étapes 1, 2, 3 »). Le <strong>titre</strong> de chaque procédure est transmis à Claude à chaque connexion ; Claude lit la procédure avant d'effectuer la tâche qu'elle couvre.") }}
+    {{ _m("Donnez des titres explicites. Une règle « toujours / jamais » va plutôt dans les <a href=\"/claude/directives\">directives</a>.") }}</span>
 </div>
 {% if procedures %}
 <div class="liste-lignes">
@@ -19,12 +18,12 @@
   </a>
   {% endfor %}
 </div>
-<p class="note">Rangées dans le projet <a href="/projet/procedures"><code>procedures</code></a>.</p>
+<p class="note">{{ _m("Rangées dans le projet <a href=\"/projet/procedures\"><code>procedures</code></a>.") }}</p>
 {% else %}
 <div class="vide">
-  <h2>Aucune procédure</h2>
-  <p>Exemples : « Diagnostic DNS sur le Mac », « Publier sur GitHub en un commit », « Mettre à jour le NAS ».</p>
-  <a class="bouton primaire" href="/nouveau?projet=procedures">Écrire une procédure</a>
+  <h2>{{ _("Aucune procédure") }}</h2>
+  <p>{{ _("Exemples : « Diagnostic DNS sur le Mac », « Publier sur GitHub en un commit », « Mettre à jour le NAS ».") }}</p>
+  <a class="bouton primaire" href="/nouveau?projet=procedures">{{ _("Écrire une procédure") }}</a>
 </div>
 {% endif %}
 {% endblock %}

@@ -13,7 +13,15 @@ x-commun: &commun
     - contexte-data:/data
   environment: &env
     TZ: Europe/Paris
+    # Langue des textes destinés à Claude (instructions, outils, messages de commit) et langue
+    # par défaut de l'interface web : fr ou en
+    LANGUE: ${LANGUE:-fr}
+    # Reverse proxy dont les en-têtes X-Forwarded-* sont crus (IP séparées par des virgules) ;
+    # sans proxy, ou par défaut : 127.0.0.1, et l'adresse réelle du client est utilisée
+    PROXIES_CONFIANCE: ${PROXIES_CONFIANCE:-}
     GIT_REMOTE: ${GIT_REMOTE:-}
+    # Au-delà de ce délai sans modification ni confirmation, un document est « à revérifier »
+    DELAI_VERIFICATION_JOURS: ${DELAI_VERIFICATION_JOURS:-180}
 
 services:
   mcp:

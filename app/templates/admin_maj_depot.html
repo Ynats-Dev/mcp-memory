@@ -3,31 +3,31 @@
 {% set cfg = etat.config %}
 <section class="carte" id="depot">
   <div class="titre-bloc">
-    <h2>Dépôt de référence</h2>
-    {% if cfg.defaut %}<span class="pastille ok">Par défaut</span>{% else %}<span class="pastille dispo">Personnalisé</span>{% endif %}
+    <h2>{{ _("Dépôt de référence") }}</h2>
+    {% if cfg.defaut %}<span class="pastille ok">{{ _("Par défaut") }}</span>{% else %}<span class="pastille dispo">{{ _("Personnalisé") }}</span>{% endif %}
   </div>
-  <p class="note">Dépôt Git d'où viennent les mises à jour. Par défaut : <code>{{ cfg.url_defaut }}</code>
-     (branche <code>{{ cfg.branche_defaut }}</code>).</p>
+  <p class="note">{{ _m("Dépôt Git d'où viennent les mises à jour. Par défaut : {url} (branche {branche}).", url='<code>'|safe ~ cfg.url_defaut ~ '</code>'|safe, branche='<code>'|safe ~ cfg.branche_defaut ~ '</code>'|safe) }}</p>
   <form method="post" action="/mise-a-jour/depot" class="formulaire">
-    <label>Adresse du dépôt <small class="note">https://…, ssh://… ou git@hôte:chemin — sans identifiants</small>
+    <label>{{ _("Adresse du dépôt") }} <small class="note">{{ _("https://…, ssh://… ou git@hôte:chemin — sans identifiants") }}</small>
       <input name="url" value="{{ cfg.url }}" required spellcheck="false" autocomplete="off"></label>
-    <label>Branche
+    <label>{{ _("Branche") }}
       <input name="branche" value="{{ cfg.branche }}" required spellcheck="false" autocomplete="off"
-             pattern="[A-Za-z0-9._/\-]+"></label>
+             pattern="[A-Za-z0-9._/\-]+" data-erreur="{{ _('Lettres, chiffres, points, tirets, soulignés et barres obliques seulement.') }}"></label>
     <div class="actions">
-      <button class="primaire">Enregistrer</button>
+      <button class="primaire">{{ _("Enregistrer") }}</button>
       {% if not cfg.defaut %}
       <button class="lien" formaction="/mise-a-jour/depot/defaut" formnovalidate
-              onclick="return confirm('Revenir au dépôt par défaut ({{ cfg.url_defaut }}, {{ cfg.branche_defaut }}) ?')">
-        Revenir au dépôt par défaut</button>
+              data-confirmer="{{ _('Les mises à jour viendront de {url}, branche {branche}.', url=cfg.url_defaut, branche=cfg.branche_defaut) }}"
+              data-confirmer-titre="{{ _('Revenir au dépôt par défaut ?') }}" data-confirmer-bouton="{{ _('Revenir au dépôt par défaut') }}">
+        {{ _("Revenir au dépôt par défaut") }}</button>
       {% endif %}
     </div>
   </form>
-  <p class="note">Enregistrer ne change que la source comparée : rien n'est installé avant un clic sur
-     « Mettre à jour ». Le code de ce dépôt est ensuite construit et exécuté sur le serveur : n'indiquer
-     qu'un dépôt de confiance. Dépôt privé : configurer l'accès sur l'hôte (clé SSH ou gestionnaire
-     d'identifiants Git de l'utilisateur du service). Si son historique n'a pas de lien avec la version
-     installée, la mise à jour aligne le dossier du serveur sur ce dépôt (fichiers non suivis comme
-     <code>.env</code> conservés ; le commit précédent est noté dans le journal).</p>
+  {% if cfg.autorises is not none %}
+  <div class="note">{{ _m("Dépôts autorisés sur le serveur (fichier {fichier} du dossier d'installation, modifiable seulement sur le serveur) :", fichier='<code>depots-autorises</code>'|safe) }}
+    <ul class="depots-autorises">{% for u in cfg.autorises %}<li><code>{{ u }}</code>{% if u == cfg.url_defaut %} <span class="sous">· {{ _("par défaut") }}</span>{% endif %}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+  <p class="note">{{ _("Enregistrer ne change que la source comparée : rien n'est installé avant un clic sur « Mettre à jour ». Le code de ce dépôt est ensuite construit et exécuté sur le serveur : seuls les dépôts autorisés sur le serveur sont acceptés. Dépôt privé : configurer l'accès sur l'hôte (clé SSH ou gestionnaire d'identifiants Git de l'utilisateur du service). Si son historique n'a pas de lien avec la version installée, la mise à jour aligne le dossier du serveur sur ce dépôt (fichiers non suivis comme .env conservés ; le commit précédent est noté dans le journal).") }}</p>
 </section>
 {% endblock %}

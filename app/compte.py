@@ -6,6 +6,10 @@ Mot de passe oublié :
     docker compose exec web python -m app.compte reinitialiser
 
 puis ouvrir l'interface : elle redemande la création du compte.
+
+Créer le compte exige un jeton d'installation, tiré au premier affichage de la page et écrit dans
+le journal du conteneur (docker compose logs web) : sans lui, le premier venu sur le réseau pourrait
+prendre une installation neuve. Il n'existe qu'en mémoire et change à chaque redémarrage.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -22,12 +27,17 @@ import threading
 import time
 from pathlib import Path
 
+from .i18n import _
+
+log = logging.getLogger("contexte.compte")
+
 ITERATIONS = 600_000
 COOKIE = "mcp_session"
 DUREE_LONGUE = 30 * 24 * 3600   # « Rester connecté »
 DUREE_COURTE = 12 * 3600
 MDP_MIN = 10
 ECHECS_MAX, BLOCAGE = 5, 300    # 5 échecs → 5 minutes de blocage (par adresse IP)
+ADRESSES_SUIVIES = 10_000       # au-delà, les adresses dont le délai est écoulé sont oubliées
 IDENTIFIANT_RE = re.compile(r"^[A-Za-z0-9._@-]{1,64}$")
 
 
@@ -53,6 +63,7 @@ class Comptes:
         self.fichier = racine / ".web" / "compte.json"
         self._verrou = threading.Lock()
         self._echecs: dict[str, tuple[int, float]] = {}
+        self._jeton_installation: str | None = None
 
     # ------------------------------------------------------------ stockage
     def lire(self) -> dict | None:
@@ -76,26 +87,44 @@ class Comptes:
     @staticmethod
     def _valider_mdp(mdp: str, confirmation: str) -> None:
         if len(mdp) < MDP_MIN:
-            raise ErreurCompte(f"Mot de passe trop court ({MDP_MIN} caractères minimum).")
+            raise ErreurCompte(_("Mot de passe trop court ({n} caractères minimum).", n=MDP_MIN))
         if mdp != confirmation:
-            raise ErreurCompte("Les deux mots de passe ne correspondent pas.")
+            raise ErreurCompte(_("Les deux mots de passe ne correspondent pas."))
 
-    def creer(self, utilisateur: str, mdp: str, confirmation: str) -> None:
+    def jeton_installation(self) -> str:
+        """Jeton exigé pour créer le compte, tiré au premier besoin et écrit dans le journal du
+        conteneur (niveau INFO : pas recopié dans le journal de l'application, lisible par tous
+        ceux qui se connectent)."""
+        with self._verrou:
+            if self._jeton_installation is None:
+                self._jeton_installation = secrets.token_urlsafe(18)
+                log.info("Création du compte : ouvrir /installation?jeton=%s sur cette interface "
+                         "(jeton valable jusqu'à la création du compte ou au redémarrage)", self._jeton_installation)
+            return self._jeton_installation
+
+    def jeton_installation_valide(self, jeton: str) -> bool:
+        attendu = self.jeton_installation()
+        return hmac.compare_digest((jeton or "").strip().encode(), attendu.encode())
+
+    def creer(self, utilisateur: str, mdp: str, confirmation: str, jeton: str) -> None:
+        if not self.jeton_installation_valide(jeton):
+            raise ErreurCompte(_("Jeton d'installation incorrect : il figure dans le journal du conteneur (docker compose logs web)."))
         utilisateur = utilisateur.strip()
         if not IDENTIFIANT_RE.match(utilisateur):
-            raise ErreurCompte("Identifiant invalide (lettres, chiffres, . _ @ -).")
+            raise ErreurCompte(_("Identifiant invalide (lettres, chiffres, . _ @ -)."))
         self._valider_mdp(mdp, confirmation)
         with self._verrou:
             if self.existe():
-                raise ErreurCompte("Le compte existe déjà.")
+                raise ErreurCompte(_("Le compte existe déjà."))
             sel = secrets.token_bytes(16)
             self._ecrire({"utilisateur": utilisateur, "sel": sel.hex(), "hash": _hacher(mdp, sel),
                           "secret": secrets.token_hex(32)})
+            self._jeton_installation = None
 
     def changer_mdp(self, ancien: str, nouveau: str, confirmation: str) -> None:
         compte = self.lire()
         if not compte or not self.verifier(compte["utilisateur"], ancien):
-            raise ErreurCompte("Mot de passe actuel incorrect.")
+            raise ErreurCompte(_("Mot de passe actuel incorrect."))
         self._valider_mdp(nouveau, confirmation)
         sel = secrets.token_bytes(16)
         # nouveau secret : toutes les autres sessions sont fermées
@@ -132,6 +161,17 @@ class Comptes:
             nb = 0
         nb += 1
         self._echecs[ip] = (nb, time.time() + BLOCAGE)
+        if len(self._echecs) > ADRESSES_SUIVIES:
+            self._oublier()
+
+    def _oublier(self) -> None:
+        """Mémoire bornée : retire les adresses dont le délai est écoulé, puis, s'il en reste trop,
+        les moins récentes."""
+        maintenant = time.time()
+        self._echecs = {ip: e for ip, e in self._echecs.items() if e[1] > maintenant}
+        if len(self._echecs) > ADRESSES_SUIVIES:
+            recentes = sorted(self._echecs.items(), key=lambda kv: kv[1][1])[-ADRESSES_SUIVIES:]
+            self._echecs = dict(recentes)
 
     def noter_succes(self, ip: str) -> None:
         self._echecs.pop(ip, None)
@@ -140,7 +180,7 @@ class Comptes:
     def ouvrir_session(self, longue: bool) -> tuple[str, int]:
         compte = self.lire()
         if not compte:
-            raise ErreurCompte("Aucun compte.")
+            raise ErreurCompte(_("Aucun compte."))
         duree = DUREE_LONGUE if longue else DUREE_COURTE
         corps = f"{_b64(compte['utilisateur'])}.{int(time.time()) + duree}"
         signature = hmac.new(bytes.fromhex(compte["secret"]), corps.encode(), hashlib.sha256).hexdigest()
@@ -166,7 +206,8 @@ class Comptes:
 if __name__ == "__main__":
     if sys.argv[1:] == ["reinitialiser"]:
         ok = Comptes().reinitialiser()
-        print("Compte supprimé : ouvrir l'interface pour en créer un nouveau." if ok else "Aucun compte à supprimer.")
+        print("Compte supprimé : ouvrir l'interface, puis l'adresse /installation?jeton=… que le journal du "
+              "conteneur affiche alors (docker compose logs web)." if ok else "Aucun compte à supprimer.")
         sys.exit(0)
     print(__doc__)
     sys.exit(1)

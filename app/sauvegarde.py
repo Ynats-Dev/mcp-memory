@@ -22,10 +22,12 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from .i18n import _
 from .store import TZ, Store, maintenant
 
 log = logging.getLogger("contexte.sauvegarde")
 DELAI_GIT = 180  # secondes
+_verrou_sauvegarde = threading.Lock()
 
 
 def configuration() -> dict:
@@ -70,36 +72,38 @@ def sauvegarder(store: Store) -> dict:
     """Pousse la branche main vers le dépôt distant ; enregistre et renvoie le résultat."""
     conf = configuration()
     if not conf["remote"]:
-        return {"ok": False, "message": "Aucun dépôt de sauvegarde configuré (GIT_REMOTE)."}
+        return {"ok": False, "message": _("Aucun dépôt de sauvegarde configuré (GIT_REMOTE).")}
     args = ["git", "-C", str(store.racine)]
     if conf["user"] and conf["token"]:
         jeton = base64.b64encode(f"{conf['user']}:{conf['token']}".encode()).decode()
         args += ["-c", f"http.extraHeader=Authorization: Basic {jeton}"]
     debut = time.monotonic()
-    with store.verrou():
-        sha = store._git("rev-parse", "--short", "HEAD").strip()
-        nb_commits = store._git("rev-list", "--count", "HEAD").strip()
-        try:
-            res = subprocess.run(args + ["push", "--porcelain", conf["remote"], "main:main"],
+    with _verrou_sauvegarde:  # une sauvegarde à la fois, sans bloquer les écritures pendant l'envoi
+        with store.verrou():
+            complet = store._git("rev-parse", "HEAD").strip()
+        sha = store._git("rev-parse", "--short", complet).strip()
+        nb_commits = store._git("rev-list", "--count", complet).strip()
+        try:  # commit figé : une écriture pendant l'envoi partira à la sauvegarde suivante
+            res = subprocess.run(args + ["push", "--porcelain", conf["remote"], f"{complet}:refs/heads/main"],
                                  capture_output=True, text=True, timeout=DELAI_GIT,
                                  env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
             ok, sortie = res.returncode == 0, res.stdout + res.stderr
         except subprocess.TimeoutExpired:
-            ok, sortie = False, f"Délai dépassé ({DELAI_GIT} s) : dépôt injoignable ?"
+            ok, sortie = False, _("Délai dépassé ({n} s) : dépôt injoignable ?", n=DELAI_GIT)
     message = _nettoyer(sortie, conf)
     if not ok:
         if "non-fast-forward" in message or "rejected" in message:
-            message = ("Refusé par le dépôt distant : il contient des commits absents d'ici "
-                       "(dépôt créé avec un README ?). Utiliser un dépôt vide.")
+            message = _("Refusé par le dépôt distant : il contient des commits absents d'ici "
+                        "(dépôt créé avec un README ?). Utiliser un dépôt vide.")
         elif "Could not resolve host" in message:
-            message = ("Nom du dépôt introuvable depuis le conteneur (DNS) : renseigner GIT_REMOTE_HOST "
-                       "et GIT_REMOTE_HOST_IP dans le .env. — " + message)
+            message = _("Nom du dépôt introuvable depuis le conteneur (DNS) : renseigner GIT_REMOTE_HOST "
+                        "et GIT_REMOTE_HOST_IP dans le .env.") + " — " + message
         elif "401" in message or "Authentication" in message or "403" in message:
-            message = "Identifiants refusés (GIT_REMOTE_USER / GIT_REMOTE_TOKEN). — " + message
+            message = _("Identifiants refusés (GIT_REMOTE_USER / GIT_REMOTE_TOKEN).") + " — " + message
     resultat = {"ok": ok, "date": maintenant(), "sha": sha, "commits": int(nb_commits or 0),
                 "duree": round(time.monotonic() - debut, 1),
-                "message": "Sauvegarde à jour." if ok and "[up to date]" in sortie else
-                ("Sauvegarde envoyée." if ok else message)}
+                "message": _("Sauvegarde à jour.") if ok and "[up to date]" in sortie else
+                (_("Sauvegarde envoyée.") if ok else message)}
     precedent = etat(store)
     resultat["derniere_reussite"] = resultat["date"] if ok else precedent.get("derniere_reussite")
     f = _fichier_etat(store)

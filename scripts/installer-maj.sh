@@ -105,4 +105,5 @@ systemctl start mcp-memory-maj-verif.service || true
 cat "$DIR/.maj/derniere.log" 2>/dev/null || true
 echo
 echo "Installé (service exécuté par : $UTIL)."
+echo "Dépôts de référence que l'interface peut choisir, en plus du dépôt par défaut : $DIR/depots-autorises"
 echo "Si le conteneur web a été créé avant ce script : cd $DIR && docker compose up -d"

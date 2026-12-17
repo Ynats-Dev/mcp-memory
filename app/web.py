@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import functools
 import hmac
+import logging
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 import re
 import os
+import secrets
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -22,7 +26,8 @@ from markupsafe import Markup, escape
 
 import json
 
-from . import fichier_projet, indicateurs, maj, regles, sauvegarde, usage
+from . import coherence, fichier_projet, fraicheur, i18n, indicateurs, journal, maj, recherche, regles, sauvegarde, usage
+from .i18n import N_, _, _n
 from .installation import CHEMIN as CHEMIN_INSTALLATION, procedure as procedure_installation
 from .sections import taille as taille_tokens
 from .compte import COOKIE, Comptes, ErreurCompte
@@ -51,30 +56,74 @@ app = FastAPI(title="MCP Memory", docs_url=None, redoc_url=None, openapi_url=Non
 app.mount("/static", StaticFiles(directory=ICI / "static"), name="static")
 templates = Jinja2Templates(directory=ICI / "templates")
 templates.env.filters["markdown"] = md.render
+# Traduction dans les gabarits : _("…"), _n(singulier, pluriel, n), _m / _mn pour un texte contenant du HTML.
+templates.env.globals.update(_=i18n._, _c=i18n._c, _n=i18n._n, _m=i18n._m, _mn=i18n._mn, langue=i18n.langue,
+                             LANGUES=i18n.LANGUES, nombre=i18n.nombre)
 
-MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
+
+def textes_js() -> dict:
+    """Traductions des textes de ui.js et palette.js (UI.t("…")), pour la langue de la page."""
+    return {k: i18n.traduire(k) for k in TEXTES_JS} if i18n.langue() != i18n.SOURCE else {}
 
 
-def date_fr(iso: str, heure: bool = True) -> str:
-    """« 2026-11-23T14:05:00+01:00 » → « 23 nov. 2026 · 14:05 »."""
-    try:
-        d = datetime.fromisoformat(iso)
-    except (TypeError, ValueError):
-        return iso or ""
-    texte = f"{d.day} {MOIS[d.month - 1]} {d.year}"
-    return f"{texte} · {d:%H:%M}" if heure else texte
+def _textes_js() -> list[str]:
+    motif = re.compile(r"""\b(?:UI\.)?tn?\(\s*"((?:[^"\\]|\\.)*)"(?:\s*,\s*"((?:[^"\\]|\\.)*)")?""")
+    textes = []
+    for f in sorted((Path(__file__).parent / "static").glob("*.js")):
+        for m in motif.finditer(f.read_text(encoding="utf-8")):
+            textes += [t for t in m.groups() if t]
+    return textes
+
+
+TEXTES_JS = _textes_js()
+templates.env.globals["textes_js"] = textes_js
+date_fr = i18n.date
 
 
 def navigation() -> dict:
     """Projets et nombre de documents sans projet, pour la barre latérale."""
     return {"projets": store.lister_projets(),
-            "sans_projet": sum(1 for d in store.lister() if d.categorie == "general")}
+            "sans_projet": sum(1 for d in store.lister() if d.categorie == "general" and d.chemin != DOC_DIRECTIVES)}
+
+
+@dataclass(frozen=True)
+class BilanSante:
+    projets: list            # indicateurs.InfoProjet, avec leurs alertes
+    contradictions: list     # coherence.Contradiction
+
+    @property
+    def alertes(self) -> list:
+        return [a for p in self.projets for a in p.alertes]
+
+    @property
+    def a_corriger(self) -> int:
+        """Contradictions et alertes importantes : ce qui mérite d'être signalé partout."""
+        return len(self.contradictions) + sum(a.niveau == "important" for a in self.alertes)
+
+    @property
+    def conseils(self) -> int:
+        return sum(a.niveau != "important" for a in self.alertes)
+
+    def du_document(self, chemin: str) -> tuple[list, list]:
+        """(alertes, contradictions) qui concernent un document."""
+        return ([a for a in self.alertes if a.chemin == chemin],
+                [c for c in self.contradictions if chemin in c.chemins])
+
+
+@functools.lru_cache(maxsize=4)
+def _bilan(_store_id: int, _version: str, _jour: str, _langue: str) -> BilanSante:
+    return BilanSante(indicateurs.analyser(store), coherence.du_store(store))
+
+
+def bilan_sante() -> BilanSante:
+    """Recalculé quand le contexte change, et chaque jour (documents qui deviennent « à revérifier »)."""
+    return _bilan(id(store), store.version(), datetime.now().date().isoformat(), i18n.langue())
 
 
 def sans_titre(contenu: str, titre: str) -> str:
     """Retire le premier « # Titre » du contenu s'il répète le titre affiché dans l'en-tête."""
     debut = contenu.lstrip("\n")
-    premiere, _, reste = debut.partition("\n")
+    premiere, _sep, reste = debut.partition("\n")
     if premiere.startswith("# ") and premiere[2:].strip() == titre.strip():
         return reste
     return contenu
@@ -84,6 +133,7 @@ templates.env.filters["date_fr"] = date_fr
 templates.env.filters["sans_titre"] = sans_titre
 templates.env.globals["navigation"] = navigation
 templates.env.globals["maj_disponible"] = maj.disponible
+templates.env.globals["bilan_sante"] = bilan_sante
 templates.env.filters["tokens"] = taille_tokens
 
 RENVOI_HTML = re.compile(r"<code>([a-z0-9][a-z0-9-]{0,63}(?:/[a-z0-9][a-z0-9-]{0,63}){1,2})</code>")
@@ -100,7 +150,7 @@ def liens_documents(html: str) -> str:
             return f'<a class="renvoi" href="/projet/{chemin}"><code>{chemin}</code></a>'
         projet = chemin.split("/")[0]
         if store.projet_existe(projet):
-            return f'<code class="renvoi-casse" title="Document absent">{chemin}</code>'
+            return f'<code class="renvoi-casse" title="{_("Document absent")}">{chemin}</code>'
         return m.group(0)
     return RENVOI_HTML.sub(remplacer, html)
 
@@ -167,7 +217,10 @@ PUBLIQUES = {"/sante", "/connexion", "/installation"}
 @app.middleware("http")
 async def authentification(request: Request, call_next):
     chemin = request.url.path
-    if chemin.startswith("/static/") or chemin in ("/sante", CHEMIN_INSTALLATION):
+    request.state.langue = i18n.choisir(request.cookies.get(i18n.COOKIE), request.headers.get("accept-language"))
+    i18n.definir(request.state.langue)
+    # le choix de la langue sert aussi aux pages de connexion et de création du compte
+    if chemin.startswith(("/static/", "/langue/")) or chemin in ("/sante", CHEMIN_INSTALLATION):
         return await call_next(request)
     if not comptes.existe():
         if chemin == "/installation":
@@ -180,9 +233,39 @@ async def authentification(request: Request, call_next):
         if request.method == "GET":
             suite = chemin + (f"?{request.url.query}" if request.url.query else "")
             return RedirectResponse("/connexion?" + urlencode({"suite": suite}), status_code=303)
-        return JSONResponse({"detail": "Session expirée : rechargez la page et reconnectez-vous."}, status_code=401)
+        return JSONResponse({"detail": _("Session expirée : rechargez la page et reconnectez-vous.")}, status_code=401)
     request.state.user = user
+    if request.method == "GET" and chemin != "/version-contexte":
+        # Relevée avant la lecture des données : une écriture pendant le rendu sera signalée.
+        request.state.version_contexte = store.version()
     return await call_next(request)
+
+
+# En-têtes de sécurité de toutes les réponses. Scripts : fichiers de /static et blocs <script>
+# portant le nonce de la requête (pas de 'unsafe-inline' : un script injecté ne s'exécute pas).
+# Styles : 'unsafe-inline' pour les attributs style="…" des gabarits.
+CSP = ("default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+       "form-action 'self'; frame-ancestors 'none'")
+ENTETES_SECURITE = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Cross-Origin-Opener-Policy": "same-origin",
+}
+
+
+@app.middleware("http")  # déclaré après « authentification » : l'enveloppe, redirections comprises
+async def entetes_securite(request: Request, call_next):
+    request.state.csp_nonce = nonce = secrets.token_urlsafe(16)
+    reponse = await call_next(request)
+    for nom, valeur in ENTETES_SECURITE.items():
+        reponse.headers.setdefault(nom, valeur)
+    reponse.headers.setdefault("Content-Security-Policy", CSP.format(nonce=nonce))
+    return reponse
+
+
+templates.env.globals["csp_nonce"] = lambda request: getattr(request.state, "csp_nonce", "")
 
 
 def utilisateur(request: Request) -> str:
@@ -194,7 +277,7 @@ def meme_origine(request: Request) -> None:
     origine = request.headers.get("origin") or request.headers.get("referer") or ""
     hote = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
     if not origine or urlparse(origine).netloc != hote:
-        raise HTTPException(403, "Requête refusée (origine différente).")
+        raise HTTPException(403, _("Requête refusée (origine différente)."))
 
 
 def rendu(request: Request, nom: str, **ctx) -> HTMLResponse:
@@ -206,39 +289,40 @@ def rendu(request: Request, nom: str, **ctx) -> HTMLResponse:
 # sous-onglets ; une adresse par onglet. Contexte (accueil, projets) reste hors de ce schéma.
 ESPACES = {
     "claude": {
-        "titre": "Claude", "url": "/claude",
-        "onglets": [("directives", "Directives", "/claude/directives"),
-                    ("procedures", "Procédures", "/claude/procedures"),
-                    ("hooks", "Hooks", "/claude/hooks")],
+        "titre": N_("Claude"), "url": "/claude",
+        "onglets": [("directives", N_("Directives"), "/claude/directives"),
+                    ("procedures", N_("Procédures"), "/claude/procedures"),
+                    ("hooks", N_("Hooks"), "/claude/hooks")],
     },
     "connexion": {
-        "titre": "Connexion", "url": "/clients",
+        "titre": N_("Connexion"), "url": "/clients",
         "onglets": [("claude-code", "Claude Code", "/clients/claude-code"),
                     ("desktop", "Claude Desktop", "/clients/desktop"),
                     ("claude-ai", "claude.ai", "/clients/claude-ai"),
-                    ("projet", "Projet Claude", "/clients/projet"),
-                    ("jeton", "Jeton", "/clients/jeton")],
+                    ("projet", N_("Projet Claude"), "/clients/projet"),
+                    ("jeton", N_("Jeton"), "/clients/jeton")],
     },
     "admin": {
-        "titre": "Administration", "url": "/admin",
-        "onglets": [("memoire", "Mémoire", "/admin/memoire"),
-                    ("historique", "Historique", "/admin/historique"),
-                    ("sauvegarde", "Sauvegarde", "/admin/sauvegarde"),
-                    ("mise-a-jour", "Mise à jour", "/admin/mise-a-jour"),
-                    ("compte", "Compte", "/admin/compte")],
+        "titre": N_("Administration"), "url": "/admin",
+        "onglets": [("memoire", N_("Mémoire"), "/admin/memoire"),
+                    ("historique", N_("Historique"), "/admin/historique"),
+                    ("journal", N_("Journal"), "/admin/journal"),
+                    ("sauvegarde", N_("Sauvegarde"), "/admin/sauvegarde"),
+                    ("mise-a-jour", N_("Mise à jour"), "/admin/mise-a-jour"),
+                    ("compte", N_("Compte"), "/admin/compte")],
     },
 }
 SOUS_ONGLETS = {
-    ("claude", "hooks"): [("modeles", "Règles prêtes à l'emploi", "/claude/hooks"),
-                          ("mes-regles", "Mes règles", "/claude/hooks/mes-regles"),
-                          ("avance", "Avancé", "/claude/hooks/avance"),
-                          ("tester", "Tester", "/claude/hooks/tester")],
-    ("admin", "memoire"): [("vue", "Vue d'ensemble", "/admin/memoire"),
-                           ("sante", "Santé", "/admin/memoire/sante"),
-                           ("usage", "Usage par Claude", "/admin/memoire/usage")],
-    ("admin", "mise-a-jour"): [("version", "Version", "/admin/mise-a-jour"),
-                               ("depot", "Dépôt de référence", "/admin/mise-a-jour/depot"),
-                               ("journal", "Journal", "/admin/mise-a-jour/journal")],
+    ("claude", "hooks"): [("modeles", N_("Règles prêtes à l'emploi"), "/claude/hooks"),
+                          ("mes-regles", N_("Mes règles"), "/claude/hooks/mes-regles"),
+                          ("avance", N_("Avancé"), "/claude/hooks/avance"),
+                          ("tester", N_("Tester"), "/claude/hooks/tester")],
+    ("admin", "memoire"): [("vue", N_("Vue d'ensemble"), "/admin/memoire"),
+                           ("sante", N_("Santé"), "/admin/memoire/sante"),
+                           ("usage", N_("Usage par Claude"), "/admin/memoire/usage")],
+    ("admin", "mise-a-jour"): [("version", N_("Version"), "/admin/mise-a-jour"),
+                               ("depot", N_("Dépôt de référence"), "/admin/mise-a-jour/depot"),
+                               ("journal", N_("Journal"), "/admin/mise-a-jour/journal")],
 }
 
 
@@ -246,9 +330,10 @@ def rendu_espace(request: Request, gabarit: str, espace: str, onglet: str, sous_
                  sous_titre: str = "", **ctx) -> HTMLResponse:
     """Page d'un onglet : navigation de l'espace (onglets, sous-onglets) + contenu."""
     e = ESPACES[espace]
-    titre_onglet = next(lib for cle, lib, _ in e["onglets"] if cle == onglet)
-    sous = SOUS_ONGLETS.get((espace, onglet), [])
-    nav = dict(espace=espace, titre=e["titre"], onglets=e["onglets"], onglet=onglet, titre_onglet=titre_onglet,
+    onglets = [(cle, _(lib), url) for cle, lib, url in e["onglets"]]
+    titre_onglet = next(lib for cle, lib, _url in onglets if cle == onglet)
+    sous = [(cle, _(lib), url) for cle, lib, url in SOUS_ONGLETS.get((espace, onglet), [])]
+    nav = dict(espace=espace, titre=_(e["titre"]), onglets=onglets, onglet=onglet, titre_onglet=titre_onglet,
                sous_onglets=sous, sous_onglet=sous_onglet or (sous[0][0] if sous else ""), sous_titre=sous_titre)
     ctx.setdefault("msg", "")
     ctx.setdefault("erreur", "")
@@ -272,6 +357,7 @@ def vers_doc(chemin: str, **params) -> RedirectResponse:
 
 @app.exception_handler(ErreurContexte)
 async def erreur_contexte(request: Request, exc: ErreurContexte):
+    journal.enregistrer("avertissement", f"{request.method} {request.url.path}", str(exc))
     return rendu(request, "erreur.html", message=str(exc))
 
 
@@ -293,20 +379,23 @@ def _avec_session(request: Request, reponse: RedirectResponse, longue: bool) -> 
 
 
 @app.get("/installation", response_class=HTMLResponse)
-def installation_form(request: Request):
+def installation_form(request: Request, jeton: str = ""):
     if comptes.existe():
         return RedirectResponse("/connexion", status_code=303)
-    return rendu(request, "auth.html", mode="installation", erreur="", identifiant="")
+    comptes.jeton_installation()  # tiré (et écrit dans le journal du conteneur) dès le premier affichage
+    return rendu(request, "auth.html", mode="installation", erreur="", identifiant="", jeton=jeton[:64])
 
 
 @app.post("/installation", dependencies=[Depends(meme_origine)])
-def installation(request: Request, identifiant: str = Form(...), mdp: str = Form(...), confirmation: str = Form(...)):
+def installation(request: Request, identifiant: str = Form(...), mdp: str = Form(...), confirmation: str = Form(...),
+                 jeton: str = Form("")):
     try:
-        comptes.creer(identifiant, mdp, confirmation)
+        comptes.creer(identifiant, mdp, confirmation, jeton)
     except ErreurCompte as e:
         if comptes.existe():
             return RedirectResponse("/connexion", status_code=303)
-        return rendu(request, "auth.html", mode="installation", erreur=str(e), identifiant=identifiant)
+        return rendu(request, "auth.html", mode="installation", erreur=str(e), identifiant=identifiant,
+                     jeton=jeton[:64])
     return _avec_session(request, RedirectResponse("/", status_code=303), longue=True)
 
 
@@ -323,13 +412,13 @@ def connexion(request: Request, identifiant: str = Form(""), mdp: str = Form("")
     ip, suite = _ip(request), _suite_sure(suite)
     reste = comptes.bloque(ip)
     if reste:
-        erreur = f"Trop d'essais : réessayez dans {reste // 60 + 1} min."
+        erreur = _("Trop d'essais : réessayez dans {n} min.", n=reste // 60 + 1)
     elif comptes.verifier(identifiant, mdp):
         comptes.noter_succes(ip)
         return _avec_session(request, RedirectResponse(suite, status_code=303), longue=bool(souvenir))
     else:
         comptes.noter_echec(ip)
-        erreur = "Identifiant ou mot de passe incorrect."
+        erreur = _("Identifiant ou mot de passe incorrect.")
     return rendu(request, "auth.html", mode="connexion", erreur=erreur, identifiant=identifiant, suite=suite)
 
 
@@ -347,7 +436,7 @@ def espace_admin(user: str = Depends(utilisateur)):
 
 def _compte(request: Request, msg: str = "", erreur: str = ""):
     return rendu_espace(request, "admin_compte.html", "admin", "compte", msg=msg, erreur=erreur,
-                        sous_titre=f"Connecté en tant que {getattr(request.state, 'user', '')}.")
+                        sous_titre=_("Connecté en tant que {nom}.", nom=getattr(request.state, "user", "")))
 
 
 @app.get("/admin/compte", response_class=HTMLResponse)
@@ -368,8 +457,19 @@ def changer_mdp(request: Request, ancien: str = Form(...), mdp: str = Form(...),
     except ErreurCompte as e:
         return _compte(request, erreur=str(e))
     # le secret a changé : nouvelle session pour ce navigateur, les autres sont déconnectés
-    return _avec_session(request, vers("/admin/compte", msg="Mot de passe modifié"),
+    return _avec_session(request, vers("/admin/compte", msg=_("Mot de passe modifié")),
                          longue=True)
+
+
+@app.get("/langue/{code}", include_in_schema=False)
+def changer_langue(request: Request, code: str, suite: str = ""):
+    """Choix de la langue de l'interface (retenu un an dans ce navigateur), puis retour à la page."""
+    if code not in i18n.LANGUES:
+        raise HTTPException(404)
+    retour = _suite_sure(suite or urlparse(request.headers.get("referer", "")).path or "/")
+    reponse = RedirectResponse(retour, status_code=303)
+    reponse.set_cookie(i18n.COOKIE, code, max_age=365 * 24 * 3600, samesite="lax", path="/")
+    return reponse
 
 
 @app.get(CHEMIN_INSTALLATION, include_in_schema=False)
@@ -379,6 +479,42 @@ def installation_poste(request: Request):
     return PlainTextResponse(procedure_installation(base_mcp(request)), media_type="text/markdown; charset=utf-8")
 
 
+def elements_palette() -> list[dict]:
+    """Ce que la palette de commandes (⌘K) propose : g = groupe, t = titre, s = précision, u = adresse."""
+    conteneurs = store.lister_conteneurs()
+    titres = {p.slug: p.titre for p in conteneurs}
+    elements = [{"g": "action", "t": _("Nouveau document"), "u": "/nouveau"},
+                {"g": "action", "t": _("Nouveau projet"), "u": "/projets/nouveau"},
+                {"g": "page", "t": _("Accueil"), "u": "/"}]
+    for cle, e in ESPACES.items():
+        for onglet, lib, url in e["onglets"]:
+            sous = SOUS_ONGLETS.get((cle, onglet))
+            for _cle, lib_sous, url_sous in sous or [(None, None, url)]:
+                titre = f"{_(lib)} › {_(lib_sous)}" if lib_sous and lib_sous != lib else _(lib)
+                elements.append({"g": "page", "t": titre, "s": _(e["titre"]), "u": url_sous})
+    for p in conteneurs:
+        elements.append({"g": "projet", "t": p.titre, "s": _("Sous-projet de {parent}", parent=titres.get(p.parent, p.parent))
+                         if p.parent else _("Projet"), "u": f"/projet/{quote(p.slug)}"})
+    for d in store.lister():
+        element = {"g": "doc", "t": d.titre, "s": f"{titres.get(d.conteneur, _('Sans projet'))} · {d.chemin}",
+                   "u": f"/doc/{quote(d.chemin)}"}
+        if "archive" in d.tags:
+            element["a"] = 1
+        elements.append(element)
+    return elements
+
+
+@app.get("/palette", include_in_schema=False)
+def palette(user: str = Depends(utilisateur)):
+    return JSONResponse({"elements": elements_palette()}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/version-contexte", include_in_schema=False)
+def version_contexte(user: str = Depends(utilisateur)):
+    """Dernier commit du contexte et mise à jour de l'application : ce que les pages ouvertes signalent."""
+    return JSONResponse({"version": store.version(), "maj": maj.notification()}, headers={"Cache-Control": "no-store"})
+
+
 @app.get("/sante", include_in_schema=False)
 def sante():
     return PlainTextResponse("ok")
@@ -386,7 +522,7 @@ def sante():
 
 # ------------------------------------------------------------ mémoire : indicateurs et sauvegarde
 
-SOUS_TITRE_MEMOIRE = "Ce que Claude charge : volumes en tokens (3,5 caractères par token), santé et usage."
+SOUS_TITRE_MEMOIRE = N_("Ce que Claude charge : volumes en tokens (3,5 caractères par token), santé et usage.")
 
 
 @app.get("/admin/memoire", response_class=HTMLResponse)
@@ -397,20 +533,23 @@ def memoire(request: Request, msg: str = "", user: str = Depends(utilisateur)):
                         total_docs=len(tous), total_actifs=sum(p.tokens_actifs for p in projets),
                         total_archives=sum(p.tokens_archives for p in projets),
                         plus_gros=sorted((d for d in tous if not d.archive), key=lambda d: -d.tokens)[:8],
-                        sous_titre=SOUS_TITRE_MEMOIRE)
+                        sous_titre=_(SOUS_TITRE_MEMOIRE))
 
 
 @app.get("/admin/memoire/sante", response_class=HTMLResponse)
-def memoire_sante(request: Request, user: str = Depends(utilisateur)):
-    return rendu_espace(request, "admin_memoire_sante.html", "admin", "memoire", "sante",
-                        projets=indicateurs.analyser(store), sous_titre=SOUS_TITRE_MEMOIRE)
+def memoire_sante(request: Request, fait: str = "", user: str = Depends(utilisateur)):
+    return rendu_espace(request, "admin_memoire_sante.html", "admin", "memoire", "sante", fait=fait[:200],
+                        projets=indicateurs.analyser(store), contradictions=coherence.du_store(store),
+                        normales=store.contradictions_normales(),
+                        delai_verification=fraicheur.DELAI_JOURS,
+                        sous_titre=_(SOUS_TITRE_MEMOIRE))
 
 
 @app.get("/admin/memoire/usage", response_class=HTMLResponse)
 def memoire_usage(request: Request, jours: int = 30, user: str = Depends(utilisateur)):
     jours = jours if jours in (1, 7, 30, 90, 365) else 30
     return rendu_espace(request, "admin_memoire_usage.html", "admin", "memoire", "usage",
-                        usage=usage.synthese(jours), sous_titre=SOUS_TITRE_MEMOIRE)
+                        usage=usage.synthese(jours), sous_titre=_(SOUS_TITRE_MEMOIRE))
 
 
 @app.get("/memoire", include_in_schema=False)
@@ -418,11 +557,19 @@ def ancienne_page_memoire(jours: int = 0, msg: str = "", user: str = Depends(uti
     return vers("/admin/memoire/usage", jours=jours) if jours else vers("/admin/memoire", msg=msg)
 
 
+@app.get("/admin/journal", response_class=HTMLResponse)
+def page_journal(request: Request, jours: int = 7, type: str = "", user: str = Depends(utilisateur)):
+    return rendu_espace(request, "admin_journal.html", "admin", "journal",
+                        journal=journal.synthese(jours if jours in (1, 7, 30) else 7,
+                                                 type if type in journal.TYPES else ""),
+                        sous_titre=_("Erreurs, lenteurs et démarrages de l'interface web et du serveur MCP."))
+
+
 @app.get("/admin/sauvegarde", response_class=HTMLResponse)
 def page_sauvegarde(request: Request, msg: str = "", user: str = Depends(utilisateur)):
     return rendu_espace(request, "admin_sauvegarde.html", "admin", "sauvegarde", msg=msg,
                         sauvegarde=sauvegarde.etat(store),
-                        sous_titre="Copie nocturne du contexte vers un dépôt Git, et export.")
+                        sous_titre=_("Copie nocturne du contexte vers un dépôt Git, et export."))
 
 
 def _zip(dossiers: list[Path], nom: str) -> Response:
@@ -459,25 +606,25 @@ def sauvegarder_maintenant(user: str = Depends(utilisateur)):
 
 
 # ------------------------------------------------------------ mise à jour de l'application
-SOUS_TITRE_MAJ = "Compare la version en service au dépôt de référence, puis met à jour et redémarre en un clic."
+SOUS_TITRE_MAJ = N_("Compare la version en service au dépôt de référence, puis met à jour et redémarre en un clic.")
 
 
 @app.get("/admin/mise-a-jour", response_class=HTMLResponse)
 def mise_a_jour_page(request: Request, msg: str = "", user: str = Depends(utilisateur)):
     return rendu_espace(request, "admin_maj_version.html", "admin", "mise-a-jour", "version", msg=msg,
-                        etat=maj.etat(), sous_titre=SOUS_TITRE_MAJ)
+                        etat=maj.etat(), sous_titre=_(SOUS_TITRE_MAJ))
 
 
 @app.get("/admin/mise-a-jour/depot", response_class=HTMLResponse)
 def mise_a_jour_depot_page(request: Request, msg: str = "", erreur: str = "", user: str = Depends(utilisateur)):
     return rendu_espace(request, "admin_maj_depot.html", "admin", "mise-a-jour", "depot", msg=msg, erreur=erreur,
-                        etat=maj.etat(), sous_titre=SOUS_TITRE_MAJ)
+                        etat=maj.etat(), sous_titre=_(SOUS_TITRE_MAJ))
 
 
 @app.get("/admin/mise-a-jour/journal", response_class=HTMLResponse)
 def mise_a_jour_journal(request: Request, user: str = Depends(utilisateur)):
     return rendu_espace(request, "admin_maj_journal.html", "admin", "mise-a-jour", "journal",
-                        journal=maj.journal(lignes=400), sous_titre=SOUS_TITRE_MAJ)
+                        journal=maj.journal(lignes=400), sous_titre=_(SOUS_TITRE_MAJ))
 
 
 @app.get("/mise-a-jour", include_in_schema=False)
@@ -494,9 +641,9 @@ def _verifier_apres_config() -> str:
     """Lance une vérification sur le nouveau dépôt de référence, si le service hôte est libre."""
     try:
         maj.demander("verifier")
-        return " Vérification lancée."
+        return " " + _("Vérification lancée.")
     except (RuntimeError, ValueError):
-        return " Cliquer sur « Vérifier maintenant » pour comparer avec ce dépôt."
+        return " " + _("Cliquer sur « Vérifier maintenant » pour comparer avec ce dépôt.")
 
 
 @app.post("/mise-a-jour/depot", dependencies=[Depends(meme_origine)])
@@ -505,7 +652,7 @@ def mise_a_jour_depot(url: str = Form(""), branche: str = Form(""), user: str = 
         maj.enregistrer_config(url, branche)
     except (ValueError, RuntimeError) as e:
         return vers("/admin/mise-a-jour/depot", erreur=str(e))
-    msg = "Dépôt de référence enregistré." + _verifier_apres_config()
+    msg = _("Dépôt de référence enregistré.") + _verifier_apres_config()
     return vers("/admin/mise-a-jour/depot", msg=msg)
 
 
@@ -515,7 +662,7 @@ def mise_a_jour_depot_defaut(user: str = Depends(utilisateur)):
         maj.reinitialiser_config()
     except RuntimeError as e:
         return vers("/admin/mise-a-jour/depot", erreur=str(e))
-    msg = "Dépôt par défaut rétabli." + _verifier_apres_config()
+    msg = _("Dépôt par défaut rétabli.") + _verifier_apres_config()
     return vers("/admin/mise-a-jour/depot", msg=msg)
 
 
@@ -535,13 +682,13 @@ def _extrait(ligne: str, termes: list[str], largeur: int = 220) -> Markup:
     texte = re.sub(r"\*\*|__|`|^\s*[-*]\s+(\[[ xX]\]\s*)?|^#+\s*|^\s*\||\|\s*$", "", ligne.strip())
     texte = re.sub(r"\s*\|\s*", " · ", texte)
     plie = plier(texte)
-    pos = min((plie.find(t) for t in termes if t in plie), default=0)
+    pos = min((p for t in termes if (p := recherche.position(plie, t)) is not None), default=0)
     debut = max(0, pos - largeur // 3)
     morceau = ("…" if debut else "") + texte[debut:debut + largeur] + ("…" if debut + largeur < len(texte) else "")
     plie_m = plier(morceau)
     if len(plie_m) != len(morceau):  # « œ », « æ » : pas de correspondance des positions, pas de surlignage
         return Markup(escape(morceau))
-    zones = sorted((m.start(), m.end()) for t in termes for m in re.finditer(re.escape(t), plie_m))
+    zones = sorted((m.start(), m.end()) for t in termes for m in recherche.motif(t).finditer(plie_m))
     html, curseur = [], 0
     for d, f in zones:
         if d < curseur:
@@ -558,12 +705,13 @@ def accueil(request: Request, q: str = "", archives: bool = False, msg: str = ""
     projets = store.lister_projets()
     titres = {p.slug: p.titre for p in projets}
     if q:
-        termes = [t for t in plier(q).split() if t]
-        tous = store.rechercher(q, 200)
+        termes = recherche.termes(q)
+        trouves, partiel = recherche.chercher(store.lister(), q)
+        tous = [(r.doc, [l for p in r.passages for l in (p.lignes or (p.titre,))][:3]) for r in trouves[:200]]
         nb_archives = sum(1 for d, _ in tous if "archive" in d.tags)
         resultats = [(d, [_extrait(e, termes) for e in extraits]) for d, extraits in tous
                      if archives or "archive" not in d.tags][:50]
-        return rendu(request, "recherche.html", q=q, resultats=resultats, titres=titres, archives=archives,
+        return rendu(request, "recherche.html", q=q, partiel=partiel, resultats=resultats, titres=titres, archives=archives,
                      nb_archives=nb_archives,
                      tailles={d.chemin: indicateurs.sec.tokens(d.contenu) for d, _ in resultats})
     infos = {i.slug: i for i in indicateurs.analyser(store)}
@@ -571,7 +719,7 @@ def accueil(request: Request, q: str = "", archives: bool = False, msg: str = ""
     recents = sorted((d for d in docs if "archive" not in d.tags), key=lambda d: d.maj, reverse=True)[:8]
     directives = next((d for d in docs if d.chemin == DOC_DIRECTIVES), None)
     return rendu(request, "index.html", projets=projets, infos=infos, total=len(docs), msg=msg,
-                 recents=recents, titres=titres, activite=store.historique(limite=6), directives=directives,
+                 recents=recents, titres=titres, delai_verification=fraicheur.DELAI_JOURS, activite=store.historique(limite=6), directives=directives,
                  sans_projet=[d for d in docs if d.categorie == "general" and d.chemin != DOC_DIRECTIVES])
 
 
@@ -585,10 +733,13 @@ def voir(request: Request, chemin: str, version: str = "", msg: str = "", user: 
     lignes = texte.splitlines()
     sommaire = [(n, s.niveau, re.sub(r"[`*_]", "", s.titre), indicateurs.sec.tokens("\n".join(lignes[s.debut:s.fin])))
                 for n, s in enumerate((s for s in indicateurs.sec.decouper(texte) if s.niveau), 1)]
+    numeros = [] if version else numeros_sections(doc.contenu, texte, len(sommaire))
     return rendu(request, "document.html", doc=doc, version=version, msg=msg, projets=projets,
                  projet=projet, sous_projet=sous_projet, revisions=store.historique(doc.chemin, 50),
-                 sommaire=sommaire, taille=indicateurs.sec.tokens(doc.contenu),
-                 directives=doc.chemin == DOC_DIRECTIVES, procedure=doc.conteneur == PROJET_PROCEDURES)
+                 sommaire=sommaire, numeros=numeros, taille=indicateurs.sec.tokens(doc.contenu),
+                 directives=doc.chemin == DOC_DIRECTIVES, procedure=doc.conteneur == PROJET_PROCEDURES,
+                 anciennete=fraicheur.anciennete(doc), verifiable=fraicheur.concerne(doc),
+                 sante_doc=bilan_sante().du_document(doc.chemin) if not version else ([], []))
 
 
 @app.get("/nouveau", response_class=HTMLResponse)
@@ -597,9 +748,44 @@ def nouveau(request: Request, projet: str = "", nom: str = "", user: str = Depen
 
 
 @app.get("/editer/{chemin:path}", response_class=HTMLResponse)
-def editer(request: Request, chemin: str, user: str = Depends(utilisateur)):
+def editer(request: Request, chemin: str, section: str = "", user: str = Depends(utilisateur)):
     doc = store.lire(chemin)
-    return rendu(request, "editer.html", doc=doc, base=empreinte(doc))
+    if not section:
+        return rendu(request, "editer.html", doc=doc, base=empreinte(doc), texte=doc.contenu)
+    s = _section(doc, section)
+    return rendu(request, "editer.html", doc=doc, base=empreinte(doc), section=s, texte=indicateurs.sec.texte(doc.contenu, s))
+
+
+def _section(doc: Document, numero: str):
+    """Section d'un document par son numéro (« 2.3 ») ; numéro inconnu = erreur affichée."""
+    s = next((s for s in indicateurs.sec.decouper(doc.contenu) if s.numero == numero and s.niveau), None)
+    if s is None:
+        raise ErreurContexte(_("La section {numero} n'existe plus dans « {chemin} » : rouvrez le document.",
+                               numero=numero, chemin=doc.chemin))
+    return s
+
+
+def remplacer_section(contenu: str, s, nouveau: str) -> str:
+    """Remet le texte d'une section à sa place, en gardant une ligne vide avant le titre suivant."""
+    lignes = contenu.splitlines()
+    suite = lignes[s.fin:]
+    morceau = nouveau.replace("\r\n", "\n").strip("\n").splitlines()
+    return "\n".join(lignes[:s.debut] + morceau + ([""] if suite and morceau else []) + suite).rstrip("\n") + "\n"
+
+
+def numeros_sections(contenu: str, texte_affiche: str, nb_titres: int) -> list[str]:
+    """Numéros de section (dans le document entier) des titres affichés, dans l'ordre du sommaire.
+    Le titre principal retiré de l'affichage (sans_titre) n'a pas de lien. Liste vide si l'appariement échoue."""
+    titres = [s for s in indicateurs.sec.decouper(contenu) if s.niveau]
+    if texte_affiche != contenu and titres:
+        titres = titres[1:]
+    return [s.numero for s in titres] if len(titres) == nb_titres else []
+
+
+@app.post("/apercu", response_class=HTMLResponse, dependencies=[Depends(meme_origine)])
+def apercu(contenu: str = Form(""), user: str = Depends(utilisateur)):
+    """Rendu Markdown de l'éditeur, avec les mêmes filtres que la page document (HTML brut désactivé)."""
+    return HTMLResponse(liens_documents(cases(md.render(contenu))), headers={"Cache-Control": "no-store"})
 
 
 @app.post("/enregistrer", dependencies=[Depends(meme_origine)])
@@ -614,24 +800,34 @@ def enregistrer(
     message: str = Form(""),
     base: str = Form(""),
     autoriser_secrets: str = Form(""),
+    section: str = Form(""),
     user: str = Depends(utilisateur),
 ):
     if not chemin:  # création : projet + nom
         chemin = f"{verifier_conteneur(projet)}/{nom}" if projet else nom
     chemin = verifier_chemin(chemin)
     if not base and store.existe(chemin):
-        raise ErreurContexte(f"Le document « {chemin} » existe déjà : ouvrez-le pour le modifier.")
+        raise ErreurContexte(_("Le document « {chemin} » existe déjà : ouvrez-le pour le modifier.", chemin=chemin))
     contenu = contenu.replace("\r\n", "\n")
+    texte_saisi, s = contenu, None
+    if section:  # une seule section : la remettre à sa place dans le document actuel
+        doc = store.lire(chemin)
+        if empreinte(doc) != base:
+            raise ErreurContexte(_("Le document a été modifié par quelqu'un d'autre pendant l'édition. Rechargez-le avant d'enregistrer."))
+        s = _section(doc, section)
+        contenu = remplacer_section(doc.contenu, s, contenu)
+        titre, tags = doc.titre, ", ".join(doc.tags)
+        message = message or i18n.serveur("Modification de la section « {titre} » de {chemin}", titre=s.titre, chemin=chemin)
     try:
-        _, sha = store.ecrire(chemin, contenu, titre or None, tags, message or None,
+        _doc, sha = store.ecrire(chemin, contenu, titre or None, tags, message or None,
                               auteur=f"web:{user}", version_attendue=base or None,
                               autoriser_secrets=bool(autoriser_secrets))
     except ErreurSecret as e:  # réafficher l'éditeur sans perdre la saisie
         brouillon = Document(chemin=chemin, titre=titre or chemin.split("/")[-1], contenu=contenu,
                              tags=[t.strip() for t in tags.split(",") if t.strip()])
-        return rendu(request, "editer.html", doc=brouillon, base=base, erreur_secret=str(e),
-                     message_saisi=message, nouveau=not base)
-    return vers_doc(chemin, msg=f"Enregistré ({sha})" if sha else "Aucun changement")
+        return rendu(request, "editer.html", doc=brouillon, base=base, erreur_secret=str(e), section=s,
+                     texte=texte_saisi, message_saisi="" if s else message, nouveau=not base)
+    return vers_doc(chemin, msg=_("Enregistré ({sha})", sha=sha) if sha else _("Aucun changement"))
 
 
 @app.post("/supprimer/{chemin:path}", dependencies=[Depends(meme_origine)])
@@ -640,17 +836,47 @@ def supprimer(chemin: str, user: str = Depends(utilisateur)):
     return RedirectResponse("/", status_code=303)
 
 
+def _vers_sante(fait: str) -> RedirectResponse:
+    return RedirectResponse(f"/admin/memoire/sante?fait={quote(fait)}", status_code=303)
+
+
+@app.post("/contradictions/ignorer", dependencies=[Depends(meme_origine)])
+def ignorer_contradiction(cle: str = Form(...), user: str = Depends(utilisateur)):
+    """« Ce n'est pas une erreur » : les deux valeurs sont justes, ne plus signaler cette contradiction."""
+    c = next((c for c in coherence.du_store(store) if c.cle == cle), None)
+    if c is None:
+        raise HTTPException(404, _("Contradiction inconnue ou déjà classée."))
+    store.classer_contradiction(c.cle, c.sujet, [v for v, _ in c.valeurs], auteur=f"web:{user}")
+    return _vers_sante(_("{sujet} : contradiction classée comme normale", sujet=c.sujet))
+
+
+@app.post("/contradictions/retablir", dependencies=[Depends(meme_origine)])
+def retablir_contradiction(cle: str = Form(...), user: str = Depends(utilisateur)):
+    store.retablir_contradiction(cle, auteur=f"web:{user}")
+    return _vers_sante(_("Contradiction de nouveau signalée"))
+
+
+@app.post("/verifier/{chemin:path}", dependencies=[Depends(meme_origine)])
+def verifier(chemin: str, retour: str = Form(""), user: str = Depends(utilisateur)):
+    _doc, sha = store.marquer_verifie(chemin, auteur=f"web:{user}")
+    if retour.startswith("/admin/memoire/sante"):  # depuis la page Santé : y revenir (jamais vers un autre site)
+        page, _sep, ancre = retour.partition("#")
+        fait = quote(_("{chemin} marqué comme vérifié", chemin=chemin))
+        return RedirectResponse(f"{page}?fait={fait}" + (f"#{ancre}" if ancre else ""), status_code=303)
+    return vers_doc(chemin, msg=_("Marqué comme vérifié ({sha})", sha=sha) if sha else _("Marqué comme vérifié"))
+
+
 @app.post("/restaurer/{chemin:path}", dependencies=[Depends(meme_origine)])
 def restaurer(chemin: str, version: str = Form(...), user: str = Depends(utilisateur)):
-    _, sha = store.restaurer(chemin, version, auteur=f"web:{user}")
-    return vers_doc(chemin, msg=f"Version {version} restaurée ({sha})")
+    _doc, sha = store.restaurer(chemin, version, auteur=f"web:{user}")
+    return vers_doc(chemin, msg=_("Version {version} restaurée ({sha})", version=version, sha=sha))
 
 
 @app.post("/deplacer/{chemin:path}", dependencies=[Depends(meme_origine)])
 def deplacer(chemin: str, projet: str = Form(""), nom: str = Form(...), user: str = Depends(utilisateur)):
     nouveau = f"{verifier_conteneur(projet)}/{nom}" if projet else nom
     doc, sha = store.deplacer(chemin, nouveau, auteur=f"web:{user}")
-    return vers_doc(doc.chemin, msg=f"Déplacé depuis « {chemin} » ({sha})")
+    return vers_doc(doc.chemin, msg=_("Déplacé depuis « {chemin} » ({sha})", chemin=chemin, sha=sha))
 
 
 # ------------------------------------------------------------------ projets
@@ -658,15 +884,15 @@ def deplacer(chemin: str, projet: str = Form(""), nom: str = Form(...), user: st
 def nouveau_projet(request: Request, parent: str = "", user: str = Depends(utilisateur)):
     parent_p = store.lire_projet(parent) if parent else None
     if parent_p and parent_p.parent:
-        raise ErreurContexte("Un sous-projet ne peut pas contenir de sous-projet.")
+        raise ErreurContexte(_("Un sous-projet ne peut pas contenir de sous-projet."))
     return rendu(request, "projet_form.html", projet=None, parent=parent_p)
 
 
 @app.post("/projets/creer", dependencies=[Depends(meme_origine)])
 def creer_projet(slug: str = Form(...), titre: str = Form(""), description: str = Form(""),
                  parent: str = Form(""), user: str = Depends(utilisateur)):
-    p, _ = store.creer_projet(slug, titre, description, auteur=f"web:{user}", parent=parent or None)
-    msg = "Sous-projet créé" if p.parent else "Projet créé"
+    p, _sha = store.creer_projet(slug, titre, description, auteur=f"web:{user}", parent=parent or None)
+    msg = _("Sous-projet créé") if p.parent else _("Projet créé")
     return RedirectResponse(f"/projet/{p.slug}?msg={quote(msg)}", status_code=303)
 
 
@@ -678,12 +904,13 @@ async def ordonner_projets(request: Request, user: str = Depends(utilisateur)):
     except (ValueError, AttributeError):
         ordre = None
     if not isinstance(ordre, list):
-        raise HTTPException(400, "Liste « ordre » attendue.")
+        raise HTTPException(400, _("Liste « ordre » attendue."))
     store.ordonner_projets(ordre, auteur=f"web:{user}")
-    return {"ok": True}
+    return {"ok": True, "version": store.version()}
 
 
 MAX_FICHIERS, MAX_OCTETS = 100, 2 * 1024 * 1024
+ETATS_IMPORT = {"créé": N_("créé"), "mis à jour": N_("mis à jour"), "ignoré": N_("ignoré"), "erreur": N_("erreur")}
 
 
 @app.post("/projet/{slug:path}/importer", dependencies=[Depends(meme_origine)])
@@ -692,7 +919,7 @@ async def importer_fichiers(slug: str, fichiers: list[UploadFile] = File(...), r
     """Dépôt de fichiers .md (glisser-déposer) dans un projet. Réponse JSON, un résultat par fichier."""
     projet = store.lire_projet(slug)
     if len(fichiers) > MAX_FICHIERS:
-        raise HTTPException(400, f"{MAX_FICHIERS} fichiers maximum par envoi.")
+        raise HTTPException(400, _("{n} fichiers maximum par envoi.", n=MAX_FICHIERS))
     resultats, vus = [], set()
     for f in fichiers:
         nom_fichier = Path(f.filename or "").name
@@ -700,34 +927,36 @@ async def importer_fichiers(slug: str, fichiers: list[UploadFile] = File(...), r
         resultats.append(res)
         nom = nom_document(Path(nom_fichier)) if nom_fichier.lower().endswith((".md", ".markdown")) else ""
         if not nom:
-            res.update(etat="erreur", detail="pas un fichier .md")
+            res.update(etat="erreur", detail=_("pas un fichier .md"))
             continue
         chemin = f"{projet.slug}/{nom}"
         res["chemin"] = chemin
         brut = await f.read(MAX_OCTETS + 1)
         if len(brut) > MAX_OCTETS:
-            res.update(etat="erreur", detail="plus de 2 Mo")
+            res.update(etat="erreur", detail=_("plus de 2 Mo"))
             continue
         try:
             contenu = brut.decode("utf-8-sig").replace("\r\n", "\n")
         except UnicodeDecodeError:
-            res.update(etat="erreur", detail="encodage non UTF-8")
+            res.update(etat="erreur", detail=_("encodage non UTF-8"))
             continue
         if chemin in vus:
-            res.update(etat="erreur", detail="même nom qu'un autre fichier de l'envoi")
+            res.update(etat="erreur", detail=_("même nom qu'un autre fichier de l'envoi"))
             continue
         vus.add(chemin)
         existe = store.existe(chemin)
         if existe and not remplacer:
-            res.update(etat="ignoré", detail="existe déjà")
+            res.update(etat="ignoré", detail=_("existe déjà"))
             continue
         try:
             store.ecrire(chemin, contenu, tags=projet.slug.split("/"), auteur=f"web:{user}",
-                         message=f"Import de « {nom_fichier} »")
+                         message=i18n.serveur("Import de « {fichier} »", fichier=nom_fichier))
         except (ErreurContexte, ValueError) as e:
             res.update(etat="erreur", detail=str(e))
             continue
         res["etat"] = "mis à jour" if existe else "créé"
+    for res in resultats:
+        res["libelle"] = _(ETATS_IMPORT[res["etat"]])
     return {"resultats": resultats}
 
 
@@ -741,8 +970,8 @@ def modifier_projet_form(request: Request, slug: str, user: str = Depends(utilis
 @app.post("/projet/{slug:path}/modifier", dependencies=[Depends(meme_origine)])
 def modifier_projet(slug: str, nouveau_slug: str = Form(...), titre: str = Form(""),
                     description: str = Form(""), user: str = Depends(utilisateur)):
-    p, _ = store.modifier_projet(slug, titre, description, nouveau_slug, auteur=f"web:{user}")
-    return RedirectResponse(f"/projet/{p.slug}?msg={quote('Enregistré')}", status_code=303)
+    p, _sha = store.modifier_projet(slug, titre, description, nouveau_slug, auteur=f"web:{user}")
+    return RedirectResponse(f"/projet/{p.slug}?msg={quote(_('Enregistré'))}", status_code=303)
 
 
 @app.post("/projet/{slug:path}/supprimer", dependencies=[Depends(meme_origine)])
@@ -750,8 +979,8 @@ def supprimer_projet(slug: str, user: str = Depends(utilisateur)):
     projet = store.lire_projet(slug)
     store.supprimer_projet(slug, auteur=f"web:{user}")
     if projet.parent:
-        return RedirectResponse(f"/projet/{projet.parent}?msg={quote('Sous-projet supprimé')}", status_code=303)
-    return RedirectResponse(f"/?msg={quote('Projet supprimé')}", status_code=303)
+        return RedirectResponse(f"/projet/{projet.parent}?msg={quote(_('Sous-projet supprimé'))}", status_code=303)
+    return RedirectResponse(f"/?msg={quote(_('Projet supprimé'))}", status_code=303)
 
 
 # Déclarée après les routes /projet/<slug>/… : « {slug:path} » accepte aussi « maison/nas ».
@@ -768,6 +997,7 @@ def voir_projet(request: Request, slug: str, msg: str = "", onglet: str = "docum
     docs = [d for d in store.lister(projet.slug) if d.conteneur == projet.slug]
     sous = {s.slug: indicateurs.analyser_projet(store, s.slug) for s in projet.sous_projets}
     return rendu(request, "projet.html", projet=projet, parent=parent, docs=docs, msg=msg, info=info,
+                 delai_verification=fraicheur.DELAI_JOURS,
                  resume=resume, actifs=[i for i in lignes if not i.archive and i is not resume],
                  archives=[i for i in lignes if i.archive], infos_sous=sous,
                  procedures=projet.slug == PROJET_PROCEDURES, onglet=onglet)
@@ -779,7 +1009,7 @@ def claude_directives(request: Request, msg: str = "", user: str = Depends(utili
     doc = store.lire(DOC_DIRECTIVES) if store.existe(DOC_DIRECTIVES) else None
     return rendu_espace(request, "claude_directives.html", "claude", "directives", msg=msg, directives=doc,
                         taille=indicateurs.sec.tokens(doc.contenu) if doc else 0,
-                        sous_titre="Comment Claude se comporte, dans toutes les conversations.")
+                        sous_titre=_("Comment Claude se comporte, dans toutes les conversations."))
 
 
 @app.get("/claude/procedures", response_class=HTMLResponse)
@@ -787,7 +1017,7 @@ def claude_procedures(request: Request, msg: str = "", user: str = Depends(utili
     docs = [d for d in store.lister(PROJET_PROCEDURES) if not d.chemin.endswith("/resume")]
     return rendu_espace(request, "claude_procedures.html", "claude", "procedures", msg=msg, procedures=docs,
                         tailles={d.chemin: indicateurs.sec.tokens(d.contenu) for d in docs},
-                        sous_titre="Comment faire une tâche précise, étape par étape.")
+                        sous_titre=_("Comment faire une tâche précise, étape par étape."))
 
 
 def _hooks(request: Request, sous: str, **ctx):
@@ -805,7 +1035,7 @@ def _hooks(request: Request, sous: str, **ctx):
                         mes_regles=[r for r in liste if r.id not in ids_modeles], phrase=regles.phrase,
                         actions=regles.ACTIONS, champs=regles.CHAMPS,
                         decisions=regles.DECISIONS_SIMPLES if simple else regles.DECISIONS,
-                        sous_titre="Ce que Claude Code a le droit de faire, vérifié avant chaque action.", **ctx)
+                        sous_titre=_("Ce que Claude Code a le droit de faire, vérifié avant chaque action."), **ctx)
 
 
 @app.get("/claude/hooks", response_class=HTMLResponse)
@@ -820,7 +1050,7 @@ def hooks_mes_regles(request: Request, msg: str = "", modifier: str = "", user: 
         r = next((r for r in regles.lire(store) if r.id == modifier), None)
         if r and r.action:
             saisie = {"ancien_id": r.id, "action": r.action, "cible": r.cible, "decision": r.decision,
-                      "message": r.message if r.message != f"Règle « {r.nom} »." else ""}
+                      "message": r.message if r.message not in (f"Règle « {r.nom} ».", regles.message_defaut(r.nom)) else ""}
     return _hooks(request, "mes-regles", msg=msg, saisie=saisie)
 
 
@@ -853,10 +1083,10 @@ def regle_simple(request: Request, action: str = Form(""), cible: str = Form("")
         if ancien_id:
             ancienne = next((r for r in regles.lire(store) if r.id == ancien_id), None)
             if not ancienne:
-                raise ErreurContexte("Cette règle n'existe plus.")
+                raise ErreurContexte(_("Cette règle n'existe plus."))
             brouillon = regles.Regle(id=ancien_id, nom="", action=action, cible=cible, decision=decision)
-            nom = regles.phrase(brouillon)[:120] if action in regles.ACTIONS else ""
-            regle, _ = regles.enregistrer(store, dict(id=ancien_id, nom=nom, action=action, cible=cible,
+            nom = regles.phrase_serveur(brouillon)[:120] if action in regles.ACTIONS else ""
+            regle, _sha = regles.enregistrer(store, dict(id=ancien_id, nom=nom, action=action, cible=cible,
                                                        decision=decision, message=message, actif=ancienne.actif),
                                           ancien_id, auteur=f"web:{user}")
         else:
@@ -864,13 +1094,14 @@ def regle_simple(request: Request, action: str = Form(""), cible: str = Form("")
     except ErreurContexte as e:
         saisie = dict(action=action, cible=cible, decision=decision, message=message, ancien_id=ancien_id)
         return _hooks(request, "mes-regles", erreur=str(e), saisie=saisie)
-    return vers("/claude/hooks/mes-regles", msg=f"Règle enregistrée : {regles.phrase(regle)}.", ancre=f"r-{regle.id}")
+    return vers("/claude/hooks/mes-regles", msg=_("Règle enregistrée : {phrase}.", phrase=regles.phrase(regle)), ancre=f"r-{regle.id}")
 
 
 @app.post("/regles/modele/{id_}", dependencies=[Depends(meme_origine)])
 def regle_modele(id_: str, user: str = Depends(utilisateur)):
     r = regles.basculer_modele(store, id_, auteur=f"web:{user}")
-    return vers("/claude/hooks", msg=f"« {r.nom} » {'activée' if r.actif else 'désactivée'}.", ancre=f"r-{r.id}")
+    return vers("/claude/hooks", msg=(_("« {nom} » activée.", nom=_(r.nom)) if r.actif else _("« {nom} » désactivée.", nom=_(r.nom))),
+                ancre=f"r-{r.id}")
 
 
 @app.get("/regles/nouvelle", response_class=HTMLResponse)
@@ -882,7 +1113,7 @@ def nouvelle_regle(request: Request, user: str = Depends(utilisateur)):
 def modifier_regle(request: Request, id_: str, user: str = Depends(utilisateur)):
     regle = next((r for r in regles.lire(store) if r.id == id_), None)
     if not regle:
-        raise ErreurContexte(f"La règle « {id_} » n'existe pas.")
+        raise ErreurContexte(_("La règle « {id} » n'existe pas.", id=id_))
     return rendu(request, "regle_form.html", regle=regle, decisions=regles.DECISIONS, champs=regles.CHAMPS)
 
 
@@ -894,23 +1125,24 @@ def enregistrer_regle(request: Request, ancien_id: str = Form(""), id_: str = Fo
     donnees = dict(id=id_, nom=nom, outil=outil, champ=champ, motif=motif, decision=decision,
                    message=message, actif=bool(actif))
     try:
-        regle, _ = regles.enregistrer(store, donnees, ancien_id or None, auteur=f"web:{user}")
+        regle, _sha = regles.enregistrer(store, donnees, ancien_id or None, auteur=f"web:{user}")
     except ErreurContexte as e:  # réafficher le formulaire sans perdre la saisie
         return rendu(request, "regle_form.html", regle=regles.Regle(**donnees), ancien_id=ancien_id,
                      erreur=str(e), decisions=regles.DECISIONS, champs=regles.CHAMPS)
-    return vers("/claude/hooks/avance", msg=f"Règle « {regle.nom} » enregistrée.", ancre=f"r-{regle.id}")
+    return vers("/claude/hooks/avance", msg=_("Règle « {nom} » enregistrée.", nom=_(regle.nom)), ancre=f"r-{regle.id}")
 
 
 @app.post("/regles/{id_}/basculer", dependencies=[Depends(meme_origine)])
 def basculer_regle(id_: str, mode: str = Form("simple"), user: str = Depends(utilisateur)):
     r = regles.basculer(store, id_, auteur=f"web:{user}")
-    return vers(_page_mode(mode), msg=f"Règle « {r.nom} » {'activée' if r.actif else 'désactivée'}.", ancre=f"r-{r.id}")
+    return vers(_page_mode(mode), msg=(_("Règle « {nom} » activée.", nom=_(r.nom)) if r.actif
+                                      else _("Règle « {nom} » désactivée.", nom=_(r.nom))), ancre=f"r-{r.id}")
 
 
 @app.post("/regles/{id_}/supprimer", dependencies=[Depends(meme_origine)])
 def supprimer_regle(id_: str, mode: str = Form("simple"), user: str = Depends(utilisateur)):
     regles.supprimer(store, id_, auteur=f"web:{user}")
-    return vers(_page_mode(mode), msg="Règle supprimée.")
+    return vers(_page_mode(mode), msg=_("Règle supprimée."))
 
 
 @app.post("/regles/ordre", dependencies=[Depends(meme_origine)])
@@ -920,15 +1152,15 @@ async def ordonner_regles(request: Request, user: str = Depends(utilisateur)):
     except (ValueError, AttributeError):
         ordre = None
     if not isinstance(ordre, list):
-        raise HTTPException(400, "Liste « ordre » attendue.")
+        raise HTTPException(400, _("Liste « ordre » attendue."))
     regles.ordonner(store, [str(i) for i in ordre], auteur=f"web:{user}")
-    return {"ok": True}
+    return {"ok": True, "version": store.version()}
 
 
 @app.post("/regles/git", dependencies=[Depends(meme_origine)])
 def regles_git(user: str = Depends(utilisateur)):
     n = regles.ajouter_regles_git(store, auteur=f"web:{user}")
-    msg = f"{n} règle(s) Git ajoutée(s)." if n else "Les règles Git recommandées sont déjà présentes."
+    msg = _n("{n} règle Git ajoutée.", "{n} règles Git ajoutées.", n) if n else _("Les règles Git recommandées sont déjà présentes.")
     return vers("/claude/hooks/avance", msg=msg)
 
 
@@ -947,7 +1179,7 @@ def tester_regles(request: Request, outil: str = Form("Bash"), champ: str = Form
 @app.get("/admin/historique", response_class=HTMLResponse)
 def historique(request: Request, user: str = Depends(utilisateur)):
     return rendu_espace(request, "admin_historique.html", "admin", "historique", revisions=store.historique(limite=200),
-                        sous_titre="Toutes les modifications du contexte, avec leur auteur.")
+                        sous_titre=_("Toutes les modifications du contexte, avec leur auteur."))
 
 
 @app.get("/historique", include_in_schema=False)
@@ -966,7 +1198,7 @@ def _fichier_projet(projet: str, categorie: str, autonome: bool) -> tuple[str, s
         p = next((p for p in store.lister_projets() if p.slug == categorie), None)
         projet = p.titre if p else categorie
     docs = [d for d in store.lister() if d.categorie == categorie]
-    url = URL_MCP or "(MCP_PUBLIC_URL non défini)"
+    url = URL_MCP or _("(MCP_PUBLIC_URL non défini)")
     return categorie, fichier_projet.generer(projet, categorie, url, docs, autonome)
 
 
@@ -993,20 +1225,20 @@ def _url_mcp() -> str:
 def clients_claude_code(request: Request, user: str = Depends(utilisateur)):
     config = json.dumps(regles.configuration_hook(), ensure_ascii=False, indent=2)
     return rendu_espace(request, "clients_claude_code.html", "connexion", "claude-code", url=_url_mcp(),
-                        config=config, sous_titre="Brancher Claude Code sur ce serveur, avec les hooks.")
+                        config=config, sous_titre=_("Brancher Claude Code sur ce serveur, avec les hooks."))
 
 
 @app.get("/clients/desktop", response_class=HTMLResponse)
 def clients_desktop(request: Request, user: str = Depends(utilisateur)):
     return rendu_espace(request, "clients_desktop.html", "connexion", "desktop", url=_url_mcp(),
-                        sous_titre="Brancher Claude Desktop par le pont mcp-remote.")
+                        sous_titre=_("Brancher Claude Desktop par le pont mcp-remote."))
 
 
 @app.get("/clients/claude-ai", response_class=HTMLResponse)
 def clients_claude_ai(request: Request, user: str = Depends(utilisateur)):
     return rendu_espace(request, "clients_claude_ai.html", "connexion", "claude-ai", url=_url_mcp(),
                         url_publique=URL_MCP.removesuffix("/mcp"),
-                        sous_titre="Connecteur claude.ai (web, mobile), si le serveur est exposé.")
+                        sous_titre=_("Connecteur claude.ai (web, mobile), si le serveur est exposé."))
 
 
 @app.get("/clients/projet", response_class=HTMLResponse)
@@ -1023,13 +1255,13 @@ def clients_projet(request: Request, projet: str = "", categorie: str = "", auto
         except ValueError as e:
             ctx["erreur"] = str(e)
     return rendu_espace(request, "clients_projet.html", "connexion", "projet",
-                        sous_titre="Remplacer les fichiers de contexte d'un projet Claude par ce serveur.", **ctx)
+                        sous_titre=_("Remplacer les fichiers de contexte d'un projet Claude par ce serveur."), **ctx)
 
 
 @app.get("/clients/jeton", response_class=HTMLResponse)
 def clients_jeton(request: Request, user: str = Depends(utilisateur)):
     return rendu_espace(request, "clients_jeton.html", "connexion", "jeton",
-                        sous_titre="Enregistré dans ce navigateur pour préremplir les configurations.")
+                        sous_titre=_("Enregistré dans ce navigateur pour préremplir les configurations."))
 
 
 @app.get("/claude/fichier")
@@ -1051,7 +1283,7 @@ async def verifier_jeton(request: Request, user: str = Depends(utilisateur)):
     except ValueError:
         jeton = ""
     if not jeton or len(jeton) > 512 or not jeton.isprintable():
-        return {"valide": False, "message": "Jeton vide ou invalide."}
+        return {"valide": False, "message": _("Jeton vide ou invalide.")}
     req = urllib.request.Request(f"{MCP_INTERNE}/mcp", method="GET",
                                  headers={"Authorization": f"Bearer {jeton}", "Accept": "text/event-stream"})
     try:
@@ -1060,12 +1292,13 @@ async def verifier_jeton(request: Request, user: str = Depends(utilisateur)):
     except urllib.error.HTTPError as e:
         code = e.code
     except (urllib.error.URLError, OSError):
-        return {"valide": False, "message": "Serveur MCP injoignable depuis l'interface web."}
+        return {"valide": False, "message": _("Serveur MCP injoignable depuis l'interface web.")}
     if code == 401:
-        return {"valide": False, "message": "Jeton refusé par le serveur MCP."}
-    return {"valide": True, "message": "Jeton accepté par le serveur MCP."}
+        return {"valide": False, "message": _("Jeton refusé par le serveur MCP.")}
+    return {"valide": True, "message": _("Jeton accepté par le serveur MCP.")}
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("WEB_PORT", "8766")),
-                proxy_headers=True, forwarded_allow_ips="*")
+    logging.basicConfig(level=logging.INFO)
+    uvicorn.run(journal.brancher(app, "web"), host="0.0.0.0", port=int(os.environ.get("WEB_PORT", "8766")),
+                proxy_headers=True, forwarded_allow_ips=os.environ.get("PROXIES_CONFIANCE") or "127.0.0.1")

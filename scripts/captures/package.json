@@ -1,0 +1,8 @@
+{
+  "name": "mcp-memory-captures",
+  "private": true,
+  "description": "Captures d'écran du README",
+  "dependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}

@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 from .sections import taille
+from .i18n import _
 
 SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 
@@ -17,7 +18,7 @@ SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 def categorie_valide(categorie: str) -> str:
     categorie = (categorie or "").strip().lower()
     if not SEGMENT_RE.match(categorie):
-        raise ValueError("Catégorie invalide : minuscules, chiffres et tirets (ex. « home »).")
+        raise ValueError(_("Catégorie invalide : minuscules, chiffres et tirets (ex. « home »)."))
     return categorie
 
 

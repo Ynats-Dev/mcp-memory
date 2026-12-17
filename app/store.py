@@ -29,12 +29,15 @@ import subprocess
 import threading
 import unicodedata
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import yaml
+
+from . import i18n
+from .i18n import _
 
 CHEMIN_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}(/[a-z0-9][a-z0-9-]{0,63}){0,2}$")
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
@@ -55,6 +58,7 @@ class Document:
     contenu: str
     tags: list[str] = field(default_factory=list)
     maj: str = ""
+    verifie: str = ""  # dernière confirmation sans modification (date ISO), voir Store.marquer_verifie
 
     @property
     def categorie(self) -> str:
@@ -101,6 +105,7 @@ def maintenant() -> str:
 SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 FICHIER_PROJET = ".projet.yml"
 FICHIER_ORDRE = ".ordre-projets.yml"  # ordre d'affichage des projets (liste de slugs)
+FICHIER_NORMALES = ".contradictions-normales.yml"  # contradictions signalées à tort (clé, sujet, valeurs, raison…)
 RESERVES = {"general"}  # « general » désigne les documents sans projet
 # Segments d'URL de l'interface web après /projet/<slug>/ : interdits comme noms de sous-projet.
 RESERVES_SOUS_PROJET = {"modifier", "supprimer", "importer", "export"}
@@ -112,10 +117,10 @@ def verifier_projet(slug: str) -> str:
     slug = (slug or "").strip().strip("/").lower()
     if not SEGMENT_RE.match(slug):
         raise ErreurContexte(
-            f"Identifiant de projet invalide : {slug!r}. Minuscules, chiffres et tirets (ex. « maison »)."
+            _("Identifiant de projet invalide : {slug!r}. Minuscules, chiffres et tirets (ex. « maison »).", slug=slug)
         )
     if slug in RESERVES:
-        raise ErreurContexte(f"« {slug} » est réservé.")
+        raise ErreurContexte(_("« {slug} » est réservé.", slug=slug))
     return slug
 
 
@@ -124,11 +129,11 @@ def verifier_conteneur(ident: str) -> str:
     ident = (ident or "").strip().strip("/").lower()
     segments = ident.split("/")
     if len(segments) > 2:
-        raise ErreurContexte(f"« {ident} » : un seul niveau de sous-projet (« projet/sous-projet »).")
+        raise ErreurContexte(_("« {ident} » : un seul niveau de sous-projet (« projet/sous-projet »).", ident=ident))
     verifier_projet(segments[0])
     if len(segments) == 2 and not SEGMENT_RE.match(segments[1]):
         raise ErreurContexte(
-            f"Identifiant de sous-projet invalide : {segments[1]!r}. Minuscules, chiffres et tirets."
+            _("Identifiant de sous-projet invalide : {valeur!r}. Minuscules, chiffres et tirets.", valeur=segments[1])
         )
     return ident
 
@@ -139,8 +144,7 @@ def verifier_chemin(chemin: str) -> str:
         chemin = chemin[:-3]
     if not CHEMIN_RE.match(chemin):
         raise ErreurContexte(
-            f"Chemin invalide : {chemin!r}. Format attendu : « nom », « projet/nom » ou "
-            "« projet/sous-projet/nom », en minuscules, chiffres et tirets (ex. « maison/nas/procedures »)."
+            _("Chemin invalide : {chemin!r}. Format attendu : « nom », « projet/nom » ou « projet/sous-projet/nom », en minuscules, chiffres et tirets (ex. « maison/nas/procedures »).", chemin=chemin)
         )
     return chemin
 
@@ -165,11 +169,14 @@ def _parser(chemin: str, brut: str) -> Document:
         contenu=contenu.lstrip("\n"),
         tags=[str(t) for t in tags],
         maj=str(meta.get("maj") or ""),
+        verifie=str(meta.get("verifie") or ""),
     )
 
 
 def _serialiser(doc: Document) -> str:
     meta = {"titre": doc.titre, "tags": doc.tags, "maj": doc.maj}
+    if doc.verifie:
+        meta["verifie"] = doc.verifie
     entete = yaml.safe_dump(meta, allow_unicode=True, sort_keys=False).strip()
     contenu = doc.contenu.rstrip("\n") + "\n"
     return f"---\n{entete}\n---\n\n{contenu}"
@@ -195,6 +202,9 @@ class Store:
         self.racine = Path(racine or os.environ.get("DATA_DIR", "/data"))
         self.docs = self.racine / "contexte"
         self._verrou_local = threading.RLock()
+        # Fichiers déjà analysés : chemin → (signature du fichier, valeur). L'autre conteneur écrit
+        # dans le même volume : la signature est donc revérifiée à chaque lecture.
+        self._cache: dict[Path, tuple[tuple, object]] = {}
         self._profondeur = 0
         self.racine.mkdir(parents=True, exist_ok=True)
         with self.verrou():
@@ -209,7 +219,7 @@ class Store:
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
         if check and res.returncode != 0:
-            raise ErreurContexte(f"git {args[0]} a échoué : {res.stderr.strip()}")
+            raise ErreurContexte(_("git {commande} a échoué : {erreur}", commande=args[0], erreur=res.stderr.strip()))
         return res.stdout
 
     def _initialiser(self) -> None:
@@ -220,8 +230,17 @@ class Store:
             (self.racine / ".gitignore").write_text(".lock\n.oauth/\n", encoding="utf-8")
             self.docs.mkdir(exist_ok=True)
             self._git("add", "-A")
-            self._git("commit", "-q", "-m", "Initialisation du contexte")
+            self._git("commit", "-q", "-m", i18n.serveur("Initialisation du contexte"))
         self.docs.mkdir(exist_ok=True)
+
+    def version(self) -> str:
+        """Dernier commit du contexte. Lu dans `.git` sans lancer Git : appelé souvent par l'interface web."""
+        git = self.racine / ".git"
+        try:
+            tete = (git / "HEAD").read_text(encoding="utf-8").strip()
+            return (git / tete[5:]).read_text(encoding="utf-8").strip() if tete.startswith("ref: ") else tete
+        except OSError:  # référence compactée (packed-refs)
+            return self._git("rev-parse", "HEAD", check=False).strip()
 
     def _commit(self, message: str, auteur: str) -> str | None:
         self._git("add", "-A", "contexte")
@@ -269,42 +288,48 @@ class Store:
     def existe(self, chemin: str) -> bool:
         return self._fichier(verifier_chemin(chemin)).exists()
 
+    def _analyser(self, f: Path, analyse):
+        """Résultat de `analyse(texte du fichier)`, recalculé seulement si le fichier a changé."""
+        s = f.stat()  # relevé avant la lecture : une écriture concurrente sera revue au prochain appel
+        signature = (s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+        connu = self._cache.get(f)
+        if connu and connu[0] == signature:
+            return connu[1]
+        valeur = analyse(f.read_text(encoding="utf-8"))
+        self._cache[f] = (signature, valeur)
+        return valeur
+
+    def _document(self, f: Path, chemin: str) -> Document:
+        doc = self._analyser(f, lambda brut: _parser(chemin, brut))
+        return replace(doc, tags=list(doc.tags))  # copie : l'appelant peut la modifier
+
     def lire(self, chemin: str) -> Document:
         chemin = verifier_chemin(chemin)
         f = self._fichier(chemin)
-        if not f.exists():
-            raise ErreurContexte(f"Le document « {chemin} » n'existe pas.")
-        return _parser(chemin, f.read_text(encoding="utf-8"))
+        try:
+            return self._document(f, chemin)
+        except FileNotFoundError:
+            raise ErreurContexte(_("Le document « {chemin} » n'existe pas.", chemin=chemin)) from None
 
     def lister(self, categorie: str | None = None) -> list[Document]:
         docs = []
-        for f in sorted(self.docs.rglob("*.md")):
+        fichiers = sorted(self.docs.rglob("*.md"))
+        for perime in set(self._cache).difference(fichiers):  # documents supprimés ou déplacés
+            if perime.suffix == ".md":
+                self._cache.pop(perime, None)
+        for f in fichiers:
             chemin = f.relative_to(self.docs).with_suffix("").as_posix()
             if not CHEMIN_RE.match(chemin):
                 continue
-            doc = _parser(chemin, f.read_text(encoding="utf-8"))
+            try:
+                doc = self._document(f, chemin)
+            except FileNotFoundError:  # déplacé ou supprimé entre-temps
+                continue
             if categorie and not doc.dans(categorie):
                 continue
             docs.append(doc)
         docs.sort(key=lambda d: (d.categorie != "general", d.categorie, d.chemin.count("/"), d.chemin))
         return docs
-
-    def rechercher(self, requete: str, limite: int = 20) -> list[tuple[Document, list[str]]]:
-        termes = [t for t in plier(requete).split() if t]
-        if not termes:
-            return []
-        resultats = []
-        for doc in self.lister():
-            texte = plier(f"{doc.titre}\n{' '.join(doc.tags)}\n{doc.contenu}")
-            if not all(t in texte for t in termes):
-                continue
-            extraits = [
-                ligne.strip()
-                for ligne in doc.contenu.splitlines()
-                if any(t in plier(ligne) for t in termes)
-            ][:3]
-            resultats.append((doc, extraits))
-        return resultats[:limite]
 
     def historique(self, chemin: str | None = None, limite: int = 30) -> list[Revision]:
         args = ["log", f"-n{max(1, min(limite, 500))}", "--format=%h%x1f%an%x1f%aI%x1f%s"]
@@ -318,7 +343,7 @@ class Store:
     def lire_version(self, chemin: str, sha: str) -> Document:
         chemin = verifier_chemin(chemin)
         if not SHA_RE.match(sha or ""):
-            raise ErreurContexte("Identifiant de version invalide.")
+            raise ErreurContexte(_("Identifiant de version invalide."))
         for fichier in (f"contexte/{chemin}.md", self._chemin_a_version(chemin, sha)):
             if not fichier:
                 continue
@@ -329,7 +354,7 @@ class Store:
             )
             if res.returncode == 0:
                 return _parser(chemin, res.stdout)
-        raise ErreurContexte(f"« {chemin} » n'existe pas dans la version {sha}.")
+        raise ErreurContexte(_("« {chemin} » n'existe pas dans la version {sha}.", chemin=chemin, sha=sha))
 
     def _chemin_a_version(self, chemin: str, sha: str) -> str | None:
         """Chemin du fichier dans une version donnée (le document a pu être déplacé depuis)."""
@@ -343,7 +368,7 @@ class Store:
 
     def diff(self, sha: str) -> str:
         if not SHA_RE.match(sha or ""):
-            raise ErreurContexte("Identifiant de version invalide.")
+            raise ErreurContexte(_("Identifiant de version invalide."))
         return self._git("show", "--format=%h — %an — %aI%n%s%n", "--stat", "--patch", sha)
 
     # ------------------------------------------------------------ écriture
@@ -369,8 +394,7 @@ class Store:
             if version_attendue is not None and ancien is not None:
                 if empreinte(ancien) != version_attendue:
                     raise ErreurContexte(
-                        "Le document a été modifié par quelqu'un d'autre pendant l'édition. "
-                        "Rechargez-le avant d'enregistrer."
+                        _("Le document a été modifié par quelqu'un d'autre pendant l'édition. Rechargez-le avant d'enregistrer.")
                     )
             if not autoriser_secrets:
                 from .secrets_detect import nouveaux
@@ -378,10 +402,9 @@ class Store:
                 trouves = nouveaux(f"{titre or ''}\n{contenu}", ancien.contenu if ancien else "")
                 if trouves:
                     raise ErreurSecret(
-                        "Écriture refusée : le texte semble contenir un secret ("
-                        + " ; ".join(str(s) for s in trouves)
-                        + "). Ne jamais enregistrer de secret dans le contexte : remplacer la valeur par un "
-                        "modèle (`<secret>`, `***`) et indiquer seulement où elle est stockée."
+                        _("Écriture refusée : le texte semble contenir un secret ({secrets}). Ne jamais enregistrer "
+                          "de secret dans le contexte : remplacer la valeur par un modèle (`<secret>`, `***`) et "
+                          "indiquer seulement où elle est stockée.", secrets=" ; ".join(str(s) for s in trouves))
                     )
             if not titre and not ancien:
                 h1 = re.match(r"\s*# (.+)", contenu)
@@ -392,63 +415,83 @@ class Store:
                 contenu=contenu,
                 tags=normaliser_tags(tags) if tags is not None else (ancien.tags if ancien else []),
                 maj=maintenant(),
+                verifie=ancien.verifie if ancien else "",
             )
             self._ecrire_fichier(doc)
-            action = "Mise à jour" if ancien else "Création"
-            sha = self._commit(message or f"{action} de {chemin}", auteur)
+            message = message or (i18n.serveur("Mise à jour de {chemin}", chemin=chemin) if ancien
+                                  else i18n.serveur("Création de {chemin}", chemin=chemin))
+            sha = self._commit(message, auteur)
             return doc, sha
+
+    def marquer_verifie(self, chemin: str, auteur: str = "inconnu") -> tuple[Document, str | None]:
+        """Confirme qu'un document est toujours exact, sans toucher à son contenu ni à sa date de modification."""
+        chemin = verifier_chemin(chemin)
+        with self.verrou():
+            doc = replace(self.lire(chemin), verifie=maintenant())
+            self._ecrire_fichier(doc)
+            return doc, self._commit(i18n.serveur("Vérification de {chemin}", chemin=chemin), auteur)
 
     def ajouter(self, chemin: str, texte: str, message: str | None = None, auteur: str = "inconnu"):
         chemin = verifier_chemin(chemin)
         with self.verrou():
             doc = self.lire(chemin)
             contenu = doc.contenu.rstrip("\n") + "\n\n" + texte.strip("\n") + "\n"
-            return self.ecrire(chemin, contenu, message=message or f"Ajout dans {chemin}", auteur=auteur)
+            return self.ecrire(chemin, contenu, message=message or i18n.serveur("Ajout dans {chemin}", chemin=chemin), auteur=auteur)
 
     def remplacer(
         self, chemin: str, ancien: str, nouveau: str, message: str | None = None, auteur: str = "inconnu"
     ):
+        return self.remplacer_plusieurs(chemin, [(ancien, nouveau)], message, auteur)
+
+    def remplacer_plusieurs(
+        self, chemin: str, paires: list[tuple[str, str]], message: str | None = None, auteur: str = "inconnu"
+    ):
+        """Applique les remplacements dans l'ordre, en une seule version : tous, ou aucun."""
         chemin = verifier_chemin(chemin)
+        if not paires:
+            raise ErreurContexte(_("Aucun remplacement demandé."))
         with self.verrou():
-            doc = self.lire(chemin)
-            n = doc.contenu.count(ancien) if ancien else 0
-            if n == 0:
-                raise ErreurContexte("Texte à remplacer introuvable (la correspondance doit être exacte).")
-            if n > 1:
-                raise ErreurContexte(
-                    f"Texte à remplacer trouvé {n} fois : ajoutez du contexte pour qu'il soit unique."
-                )
-            contenu = doc.contenu.replace(ancien, nouveau, 1)
-            return self.ecrire(chemin, contenu, message=message or f"Modification de {chemin}", auteur=auteur)
+            contenu = self.lire(chemin).contenu
+            for i, (ancien, nouveau) in enumerate(paires, 1):
+                n = contenu.count(ancien) if ancien else 0
+                rang = _("Remplacement {i} sur {n} (aucun n'est appliqué) : ", i=i, n=len(paires)) if len(paires) > 1 else ""
+                if n == 0:
+                    raise ErreurContexte(_("{rang}Texte à remplacer introuvable (la correspondance doit être exacte).", rang=rang))
+                if n > 1:
+                    raise ErreurContexte(
+                        _("{rang}Texte à remplacer trouvé {n} fois : ajoutez du contexte pour qu'il soit unique.", rang=rang, n=n)
+                    )
+                contenu = contenu.replace(ancien, nouveau, 1)
+            return self.ecrire(chemin, contenu, message=message or i18n.serveur("Modification de {chemin}", chemin=chemin), auteur=auteur)
 
     def supprimer(self, chemin: str, message: str | None = None, auteur: str = "inconnu") -> str | None:
         chemin = verifier_chemin(chemin)
         with self.verrou():
             f = self._fichier(chemin)
             if not f.exists():
-                raise ErreurContexte(f"Le document « {chemin} » n'existe pas.")
+                raise ErreurContexte(_("Le document « {chemin} » n'existe pas.", chemin=chemin))
             f.unlink()
             self._nettoyer_dossier(f.parent)
-            return self._commit(message or f"Suppression de {chemin}", auteur)
+            return self._commit(message or i18n.serveur("Suppression de {chemin}", chemin=chemin), auteur)
 
     def deplacer(self, chemin: str, nouveau: str, auteur: str = "inconnu", message: str | None = None):
         """Déplace / renomme un document ; l'historique suit (git log --follow)."""
         chemin, nouveau = verifier_chemin(chemin), verifier_chemin(nouveau)
         if chemin == nouveau:
-            raise ErreurContexte("Le nouveau chemin est identique à l'actuel.")
+            raise ErreurContexte(_("Le nouveau chemin est identique à l'actuel."))
         if "/" in nouveau and nouveau.split("/")[0] in RESERVES:
-            raise ErreurContexte("« general » est réservé : choisir « Sans projet » à la place.")
+            raise ErreurContexte(_("« general » est réservé : choisir « Sans projet » à la place."))
         with self.verrou():
             source, cible = self._fichier(chemin), self._fichier(nouveau)
             if not source.exists():
-                raise ErreurContexte(f"Le document « {chemin} » n'existe pas.")
+                raise ErreurContexte(_("Le document « {chemin} » n'existe pas.", chemin=chemin))
             if cible.exists():
-                raise ErreurContexte(f"Un document « {nouveau} » existe déjà.")
+                raise ErreurContexte(_("Un document « {nouveau} » existe déjà.", nouveau=nouveau))
             self._verifier_emplacement(nouveau)
             cible.parent.mkdir(parents=True, exist_ok=True)
             source.rename(cible)
             self._nettoyer_dossier(source.parent)
-            sha = self._commit(message or f"Déplacement de {chemin} vers {nouveau}", auteur)
+            sha = self._commit(message or i18n.serveur("Déplacement de {chemin} vers {nouveau}", chemin=chemin, nouveau=nouveau), auteur)
             return self.lire(nouveau), sha
 
     def _verifier_emplacement(self, chemin: str) -> None:
@@ -456,15 +499,14 @@ class Store:
         sous-projet déclaré, et un nom ne peut pas être à la fois document et sous-projet."""
         if (self.docs / chemin).is_dir():
             raise ErreurContexte(
-                f"« {chemin} » est un sous-projet : choisir un chemin « {chemin}/<nom> »."
+                _("« {chemin} » est un sous-projet : choisir un chemin « {chemin}/<nom> ».", chemin=chemin)
             )
         segments = chemin.split("/")
         if len(segments) == 3:
             conteneur = "/".join(segments[:2])
             if not (self.docs / conteneur / FICHIER_PROJET).exists():
                 raise ErreurContexte(
-                    f"Le sous-projet « {conteneur} » n'existe pas : le créer d'abord (creer_projet avec "
-                    f"parent=« {segments[0]} »), ou ranger le document dans « {segments[0]}/<nom> »."
+                    _("Le sous-projet « {conteneur} » n'existe pas : le créer d'abord (creer_projet avec parent=« {valeur} »), ou ranger le document dans « {valeur}/<nom> ».", conteneur=conteneur, valeur=segments[0])
                 )
 
     def _nettoyer_dossier(self, dossier: Path) -> None:
@@ -479,7 +521,7 @@ class Store:
     def _meta_projet(self, slug: str) -> dict:
         f = self.docs / slug / FICHIER_PROJET
         try:
-            return yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+            return dict(self._analyser(f, lambda brut: yaml.safe_load(brut) or {}))
         except (FileNotFoundError, yaml.YAMLError):
             return {}
 
@@ -541,13 +583,50 @@ class Store:
     def _ecrire_ordre(self, slugs: list[str]) -> None:
         (self.docs / FICHIER_ORDRE).write_text(yaml.safe_dump(slugs, allow_unicode=True), encoding="utf-8")
 
+    # ------------------------------------------------------------------ contradictions normales
+    def contradictions_normales(self) -> list[dict]:
+        """Contradictions que l'utilisateur a déclarées normales (deux valeurs justes) : plus signalées."""
+        try:
+            liste = yaml.safe_load((self.docs / FICHIER_NORMALES).read_text(encoding="utf-8")) or []
+        except (FileNotFoundError, yaml.YAMLError):
+            return []
+        return [e for e in liste if isinstance(e, dict) and isinstance(e.get("cle"), str)] if isinstance(liste, list) else []
+
+    def _ecrire_normales(self, liste: list[dict]) -> None:
+        f = self.docs / FICHIER_NORMALES
+        if liste:
+            f.write_text(yaml.safe_dump(liste, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        elif f.exists():
+            f.unlink()
+
+    def classer_contradiction(self, cle: str, sujet: str, valeurs: list[str], raison: str = "",
+                              auteur: str = "inconnu") -> str | None:
+        """Déclare une contradiction normale. La clé inclut les valeurs : une nouvelle valeur la fait revenir."""
+        with self.verrou():
+            liste = [e for e in self.contradictions_normales() if e["cle"] != cle]
+            liste.append({"cle": cle, "sujet": sujet, "valeurs": list(valeurs), "raison": raison.strip()[:300],
+                          "par": auteur, "le": maintenant()})
+            self._ecrire_normales(liste)
+            return self._commit(i18n.serveur("Contradiction normale : {sujet}", sujet=sujet), auteur)
+
+    def retablir_contradiction(self, cle: str, auteur: str = "inconnu") -> str | None:
+        """La contradiction est de nouveau signalée."""
+        with self.verrou():
+            liste = self.contradictions_normales()
+            reste = [e for e in liste if e["cle"] != cle]
+            if len(reste) == len(liste):
+                raise ErreurContexte(_("Contradiction normale inconnue."))
+            sujet = next(e.get("sujet", "") for e in liste if e["cle"] == cle)
+            self._ecrire_normales(reste)
+            return self._commit(i18n.serveur("Contradiction de nouveau signalée : {sujet}", sujet=sujet), auteur)
+
     def ordonner_projets(self, slugs: list[str], auteur: str = "inconnu") -> str | None:
         """Enregistre l'ordre d'affichage. Les projets absents de la liste gardent l'ordre alphabétique, à la suite."""
         with self.verrou():
             existants = {p.slug for p in self.lister_projets()}
             ordre = list(dict.fromkeys(s for s in slugs if isinstance(s, str) and s in existants))
             self._ecrire_ordre(ordre)
-            return self._commit("Réorganisation des projets", auteur)
+            return self._commit(i18n.serveur("Réorganisation des projets"), auteur)
 
     def lire_projet(self, slug: str) -> Projet:
         """Projet (« maison ») ou sous-projet (« maison/nas »)."""
@@ -555,8 +634,8 @@ class Store:
         for p in self.lister_conteneurs():
             if p.slug == slug:
                 return p
-        genre = "sous-projet" if "/" in slug else "projet"
-        raise ErreurContexte(f"Le {genre} « {slug} » n'existe pas.")
+        raise ErreurContexte(_("Le sous-projet « {slug} » n'existe pas.", slug=slug) if "/" in slug
+                             else _("Le projet « {slug} » n'existe pas.", slug=slug))
 
     def projet_existe(self, slug: str) -> bool:
         return any(p.slug == slug for p in self.lister_conteneurs())
@@ -571,22 +650,21 @@ class Store:
             if parent:
                 self._verifier_nom_sous_projet(slug)
                 if not self.projet_existe(parent):
-                    raise ErreurContexte(f"Le projet parent « {parent} » n'existe pas.")
+                    raise ErreurContexte(_("Le projet parent « {parent} » n'existe pas.", parent=parent))
                 complet = f"{parent}/{slug}"
                 if self.projet_existe(complet):
-                    raise ErreurContexte(f"Le sous-projet « {complet} » existe déjà.")
+                    raise ErreurContexte(_("Le sous-projet « {complet} » existe déjà.", complet=complet))
                 if self._fichier(complet).exists():
                     raise ErreurContexte(
-                        f"Un document « {complet} » existe déjà : choisir un autre nom, ou déplacer "
-                        "d'abord ce document."
+                        _("Un document « {complet} » existe déjà : choisir un autre nom, ou déplacer d'abord ce document.", complet=complet)
                     )
             else:
                 complet = slug
                 if self.projet_existe(slug):
-                    raise ErreurContexte(f"Le projet « {slug} » existe déjà.")
+                    raise ErreurContexte(_("Le projet « {slug} » existe déjà.", slug=slug))
             self._ecrire_meta_projet(complet, titre or slug, description)
-            genre = "sous-projet" if parent else "projet"
-            sha = self._commit(f"Création du {genre} {complet}", auteur)
+            sha = self._commit(i18n.serveur("Création du sous-projet {id}", id=complet) if parent
+                               else i18n.serveur("Création du projet {id}", id=complet), auteur)
             return self.lire_projet(complet), sha
 
     def modifier_projet(self, slug: str, titre: str, description: str = "",
@@ -594,32 +672,35 @@ class Store:
         """Modifie titre / description ; renomme l'identifiant (déplace tous ses documents).
         Pour un sous-projet (« maison/nas »), `nouveau_slug` est le seul nom (« stockage »)."""
         slug = verifier_conteneur(slug)
-        parent, _, nom = slug.rpartition("/")
+        parent, _sep, nom = slug.rpartition("/")
         nouveau_nom = verifier_projet(nouveau_slug) if nouveau_slug else nom
         if parent:
             self._verifier_nom_sous_projet(nouveau_nom)
         nouveau_slug = f"{parent}/{nouveau_nom}" if parent else nouveau_nom
-        genre = "sous-projet" if parent else "projet"
         with self.verrou():
             self.lire_projet(slug)
             if nouveau_slug != slug:
                 if (self.projet_existe(nouveau_slug) or (self.docs / nouveau_slug).exists()
                         or self._fichier(nouveau_slug).exists()):
-                    raise ErreurContexte(f"« {nouveau_slug} » existe déjà.")
+                    raise ErreurContexte(_("« {nouveau_slug} » existe déjà.", nouveau_slug=nouveau_slug))
                 (self.docs / slug).rename(self.docs / nouveau_slug)
                 ordre = self._ordre_projets()
                 if slug in ordre:
                     self._ecrire_ordre([nouveau_slug if s == slug else s for s in ordre])
             self._ecrire_meta_projet(nouveau_slug, titre, description)
-            message = (f"Renommage du {genre} {slug} en {nouveau_slug}" if nouveau_slug != slug
-                       else f"Modification du {genre} {slug}")
+            if nouveau_slug != slug:
+                message = (i18n.serveur("Renommage du sous-projet {id} en {nouveau}", id=slug, nouveau=nouveau_slug)
+                           if parent else i18n.serveur("Renommage du projet {id} en {nouveau}", id=slug, nouveau=nouveau_slug))
+            else:
+                message = (i18n.serveur("Modification du sous-projet {id}", id=slug) if parent
+                           else i18n.serveur("Modification du projet {id}", id=slug))
             sha = self._commit(message, auteur)
             return self.lire_projet(nouveau_slug), sha
 
     @staticmethod
     def _verifier_nom_sous_projet(nom: str) -> None:
         if nom in RESERVES_SOUS_PROJET:
-            raise ErreurContexte(f"« {nom} » est réservé : choisir un autre nom de sous-projet.")
+            raise ErreurContexte(_("« {nom} » est réservé : choisir un autre nom de sous-projet.", nom=nom))
 
     def supprimer_projet(self, slug: str, auteur: str = "inconnu") -> str | None:
         """Supprime un projet ou un sous-projet vide."""
@@ -628,11 +709,11 @@ class Store:
             projet = self.lire_projet(slug)
             if projet.nb:
                 raise ErreurContexte(
-                    f"« {slug} » contient {projet.nb} document(s) : les déplacer ou les supprimer d'abord."
+                    _("« {slug} » contient {nb} document(s) : les déplacer ou les supprimer d'abord.", slug=slug, nb=projet.nb)
                 )
             if projet.sous_projets:
                 raise ErreurContexte(
-                    f"Le projet « {slug} » contient des sous-projets : les supprimer d'abord."
+                    _("Le projet « {slug} » contient des sous-projets : les supprimer d'abord.", slug=slug)
                 )
             d = self.docs / slug
             (d / FICHIER_PROJET).unlink(missing_ok=True)
@@ -643,8 +724,8 @@ class Store:
                 d.rmdir()
             except OSError:
                 pass
-            genre = "sous-projet" if "/" in slug else "projet"
-            return self._commit(f"Suppression du {genre} {slug}", auteur)
+            return self._commit(i18n.serveur("Suppression du sous-projet {id}", id=slug) if "/" in slug
+                                else i18n.serveur("Suppression du projet {id}", id=slug), auteur)
 
     def restaurer(self, chemin: str, sha: str, auteur: str = "inconnu"):
         ancien = self.lire_version(chemin, sha)
@@ -653,7 +734,7 @@ class Store:
             ancien.contenu,
             titre=ancien.titre,
             tags=ancien.tags,
-            message=f"Restauration de {ancien.chemin} à la version {sha}",
+            message=i18n.serveur("Restauration de {chemin} à la version {sha}", chemin=ancien.chemin, sha=sha),
             auteur=auteur,
         )
 

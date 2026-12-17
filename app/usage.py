@@ -51,7 +51,7 @@ def enregistrer(outil: str, args: dict, reponse: str | None, duree_ms: int, erre
         "auteur": (args.get("auteur") or "")[:80] or None,
         "tokens": tokens(reponse) if reponse else 0,
         "ms": duree_ms,
-        "vide": bool(reponse and reponse.startswith(("Aucun résultat", "Aucun document"))) or None,
+        "vide": bool(reponse and reponse.startswith(("Aucun résultat", "Aucun document", "No result", "No document"))) or None,
         "erreur": (erreur or "")[:200] or None,
     }
     d = dossier(racine)

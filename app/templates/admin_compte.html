@@ -1,24 +1,34 @@
 {% extends "espace.html" %}
-{% block actions %}<form method="post" action="/deconnexion"><button>Se déconnecter</button></form>{% endblock %}
+{% block actions %}<form method="post" action="/deconnexion"><button>{{ _("Se déconnecter") }}</button></form>{% endblock %}
 {% block onglet %}
 <section class="carte">
-  <h2>Changer le mot de passe</h2>
+  <h2>{{ _("Langue de l'interface") }}</h2>
+  <form method="get" class="segments choix-langue">
+    <input type="hidden" name="suite" value="/admin/compte">
+    {% for code, nom in LANGUES.items() %}
+    <button formaction="/langue/{{ code }}" lang="{{ code }}" aria-pressed="{{ 'true' if code == langue() else 'false' }}">{{ nom }}</button>
+    {% endfor %}
+  </form>
+  <p class="note">{{ _("Retenue dans ce navigateur. Sans choix, la langue du navigateur est utilisée.") }}</p>
+</section>
+
+<section class="carte">
+  <h2>{{ _("Changer le mot de passe") }}</h2>
   <form method="post" action="/compte/mot-de-passe" class="formulaire">
     <input type="text" name="identifiant" value="{{ utilisateur_courant(request) }}" autocomplete="username" hidden>
-  <label>Mot de passe actuel
+  <label>{{ _("Mot de passe actuel") }}
     <input type="password" name="ancien" autocomplete="current-password" required></label>
-  <label>Nouveau mot de passe <small class="note">10 caractères minimum</small>
+  <label>{{ _("Nouveau mot de passe") }} <small class="note">{{ _("10 caractères minimum") }}</small>
     <input type="password" name="mdp" autocomplete="new-password" minlength="10" required></label>
-  <label>Confirmation
+  <label>{{ _("Confirmation") }}
     <input type="password" name="confirmation" autocomplete="new-password" minlength="10" required></label>
-  <div class="actions"><button class="primaire">Enregistrer</button></div>
-  <p class="note">Les autres navigateurs connectés seront déconnectés.</p>
+  <div class="actions"><button class="primaire">{{ _("Enregistrer") }}</button></div>
+  <p class="note">{{ _("Les autres navigateurs connectés seront déconnectés.") }}</p>
   </form>
 </section>
 
 <section class="carte">
-  <h2>Mot de passe oublié</h2>
-  <p class="note">Sur le serveur : <code>cd /opt/mcp-memory && docker compose exec web python -m app.compte reinitialiser</code>,
-     puis ouvrir l'interface pour recréer le compte. Les documents ne sont pas touchés.</p>
+  <h2>{{ _("Mot de passe oublié") }}</h2>
+  <p class="note">{{ _m("Sur le serveur : {commande}, puis ouvrir l'interface pour recréer le compte. Les documents ne sont pas touchés.", commande="<code>cd /opt/mcp-memory && docker compose exec web python -m app.compte reinitialiser</code>"|safe) }}</p>
 </section>
 {% endblock %}

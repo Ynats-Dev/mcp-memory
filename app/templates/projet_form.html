@@ -1,43 +1,41 @@
 {% extends "base.html" %}
 {% block largeur %}etroit{% endblock %}
-{% block titre %}{% if projet %}Modifier « {{ projet.titre }} »{% else %}Nouveau {{ 'sous-projet' if parent else 'projet' }}{% endif %} — MCP Memory{% endblock %}
+{% block titre %}{% if projet %}{{ _("Modifier « {titre} »", titre=projet.titre) }}{% else %}{{ _('Nouveau sous-projet') if parent else _('Nouveau projet') }}{% endif %} — MCP Memory{% endblock %}
 {% block contenu %}
-{% set genre = 'sous-projet' if parent else 'projet' %}
+{% set nouveau = _('Nouveau sous-projet') if parent else _('Nouveau projet') %}
 <nav class="fil-ariane">
-  <a href="/">Accueil</a><span>/</span>
+  <a href="/">{{ _("Accueil") }}</a><span>/</span>
   {% if parent %}<a href="/projet/{{ parent.slug }}">{{ parent.titre }}</a><span>/</span>{% endif %}
-  {% if projet %}<a href="/projet/{{ projet.slug }}">{{ projet.titre }}</a><span>/</span><span>Modifier</span>{% else %}<span>Nouveau {{ genre }}</span>{% endif %}
+  {% if projet %}<a href="/projet/{{ projet.slug }}">{{ projet.titre }}</a><span>/</span><span>{{ _("Modifier") }}</span>{% else %}<span>{{ nouveau }}</span>{% endif %}
 </nav>
 <header class="page-tete">
-  <h1>{% if projet %}Modifier le {{ genre }}{% else %}Nouveau {{ genre }}{% endif %}</h1>
-  {% if parent and not projet %}<p class="sous">Dans « {{ parent.titre }} ». Claude pourra charger ce sous-projet seul
-    (<code>vue_ensemble(projet="{{ parent.slug }}/…")</code>), sans le reste du projet.</p>{% endif %}
+  <h1>{% if projet %}{{ _('Modifier le sous-projet') if parent else _('Modifier le projet') }}{% else %}{{ nouveau }}{% endif %}</h1>
+  {% if parent and not projet %}<p class="sous">{{ _m("Dans « {parent} ». Claude pourra charger ce sous-projet seul ({appel}), sans le reste du projet.", parent=parent.titre, appel='<code>vue_ensemble(projet="'|safe ~ parent.slug ~ '/…")</code>'|safe) }}</p>{% endif %}
 </header>
 
 <form method="post" class="carte formulaire"
       action="{{ '/projet/' ~ projet.slug ~ '/modifier' if projet else '/projets/creer' }}">
   {% if parent and not projet %}<input type="hidden" name="parent" value="{{ parent.slug }}">{% endif %}
-  <label>Nom du {{ genre }}
-    <input name="titre" id="titre" value="{{ projet.titre if projet else '' }}" placeholder="Maison" required autofocus></label>
-  <label>Identifiant <small class="note">minuscules, chiffres, tirets — préfixe des documents
-      (« {{ parent.slug ~ '/nas/procedures' if parent else 'maison/serveur-nas' }} »)</small>
+  <label>{{ _('Nom du sous-projet') if parent else _('Nom du projet') }}
+    <input name="titre" id="titre" value="{{ projet.titre if projet else '' }}" placeholder="{{ _('Maison') }}" required autofocus></label>
+  <label>{{ _("Identifiant") }} <small class="note">{{ _("minuscules, chiffres, tirets — préfixe des documents (« {exemple} »)", exemple=parent.slug ~ '/nas/procedures' if parent else 'maison/serveur-nas') }}</small>
     <span class="champ-prefixe">{% if parent %}<code>{{ parent.slug }}/</code>{% endif %}
     <input name="{{ 'nouveau_slug' if projet else 'slug' }}" id="slug" value="{{ projet.slug.split('/')[-1] if projet else '' }}"
-           placeholder="{{ 'nas' if parent else 'maison' }}" pattern="[a-z0-9][a-z0-9\-]*" required></span></label>
+           placeholder="{{ 'nas' if parent else 'maison' }}" pattern="[a-z0-9][a-z0-9\-]*" data-erreur="{{ _('Minuscules, chiffres et tirets (ex. serveur-nas).') }}" required></span></label>
   {% if projet and projet.nb %}
-  <p class="note">Changer l'identifiant déplace les {{ projet.nb }} document(s) du {{ genre }} ; leur historique est conservé.
-     {% if not parent %}Pensez à régénérer le fichier pour Claude.{% endif %}</p>
+  <p class="note">{{ _n("Changer l'identifiant déplace son document ; son historique est conservé.", "Changer l'identifiant déplace ses {n} documents ; leur historique est conservé.", projet.nb) }}
+     {% if not parent %}{{ _("Pensez à régénérer le fichier pour Claude.") }}{% endif %}</p>
   {% endif %}
-  <label>Description <small class="note">facultative</small>
+  <label>{{ _("Description") }} <small class="note">{{ _("facultative") }}</small>
     <textarea name="description" rows="3" style="min-height:0;font-family:inherit;font-size:inherit">{{ projet.description if projet else '' }}</textarea></label>
   <div class="actions">
-    <button class="primaire">{% if projet %}Enregistrer{% else %}Créer le {{ genre }}{% endif %}</button>
-    <a class="lien" href="{{ '/projet/' ~ projet.slug if projet else ('/projet/' ~ parent.slug if parent else '/') }}">Annuler</a>
+    <button class="primaire">{% if projet %}{{ _("Enregistrer") }}{% else %}{{ _('Créer le sous-projet') if parent else _('Créer le projet') }}{% endif %}</button>
+    <a class="lien" href="{{ '/projet/' ~ projet.slug if projet else ('/projet/' ~ parent.slug if parent else '/') }}">{{ _("Annuler") }}</a>
   </div>
 </form>
 
 {% if not projet %}
-<script>
+<script nonce="{{ csp_nonce(request) }}">
 // Propose un identifiant à partir du nom tant qu'il n'a pas été modifié à la main.
 (function () {
   var titre = document.getElementById("titre"), slug = document.getElementById("slug"), manuel = false;

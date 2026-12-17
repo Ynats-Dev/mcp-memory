@@ -1,0 +1,38 @@
+{% extends "espace.html" %}
+{% block onglet %}
+<div class="tuiles">
+  {% for cle, lib in journal.types.items() %}
+  <div class="tuile{{ ' tuile-alerte' if cle == 'erreur' and journal.comptes[cle] }}"><span class="tuile-val">{{ journal.comptes[cle] }}</span><span class="tuile-lib">{{ _n(lib, journal.pluriels[cle], journal.comptes[cle]) }}</span></div>
+  {% endfor %}
+</div>
+<section class="carte journal">
+  <div class="carte-tete">
+    <nav class="filtres" aria-label="{{ _('Type') }}">
+      <a href="/admin/journal?jours={{ journal.jours }}" class="{{ 'actif' if not journal.type }}">{{ _("Tout") }}</a>
+      {% for cle, lib in journal.types.items() %}<a href="/admin/journal?jours={{ journal.jours }}&amp;type={{ cle }}" class="{{ 'actif' if journal.type == cle }}">{{ _(journal.pluriels[cle]) }}</a>{% endfor %}
+    </nav>
+    <nav class="filtres" aria-label="{{ _('Période') }}">{% for j, lib in [(1,_("24 h")),(7,_("7 j")),(30,_("30 j"))] %}<a href="/admin/journal?jours={{ j }}{{ '&amp;type=' ~ journal.type if journal.type }}" class="{{ 'actif' if journal.jours == j }}">{{ lib }}</a>{% endfor %}</nav>
+  </div>
+  {% if journal.lignes %}
+  <div class="tableau-defile"><table class="tableau">
+    <thead><tr><th>{{ _("Date") }}</th><th>{{ _("Type") }}</th><th>{{ _("Service") }}</th><th>{{ _("Origine") }}</th><th>{{ _("Détail") }}</th></tr></thead>
+    <tbody>
+    {% for l in journal.lignes %}
+    <tr>
+      <td class="nb">{{ l.t|date_fr }}</td>
+      <td><span class="pastille {{ {'erreur': 'ko', 'demarrage': 'ok'}.get(l.type, '') }}">{{ _(journal.types[l.type]) }}</span></td>
+      <td>{{ 'MCP' if l.service == 'mcp' else 'Web' }}</td>
+      <td><code>{{ l.origine }}</code></td>
+      <td>{{ l.message }}{% if l.ms is defined and l.ms is not none %} ({{ l.ms }} ms){% endif %}
+        {% if l.trace %}<details><summary>{{ _("Lignes de code") }}</summary><pre>{{ l.trace|join('\n') }}</pre></details>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if journal.total > journal.lignes|length %}<p class="note">{{ _("{n} événements les plus récents sur {total}.", n=journal.lignes|length, total=journal.total) }}</p>{% endif %}
+  {% else %}
+  <p class="note">{{ _("Aucun événement sur la période.") }}</p>
+  {% endif %}
+  <p class="note">{{ _m("Réponses de plus d'une seconde signalées comme lentes. Aucun contenu de document ni paramètre de requête ; conservé 30 jours. Détail complet des exceptions : {commande} sur le serveur.", commande="<code>docker compose logs</code>"|safe) }}</p>
+</section>
+{% endblock %}

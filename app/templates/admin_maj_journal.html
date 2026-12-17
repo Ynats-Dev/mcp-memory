@@ -1,8 +1,8 @@
 {% extends "espace.html" %}
 {% block onglet %}
 <section class="carte">
-  <div class="titre-bloc"><h2>Dernière opération</h2><a class="lien petit" href="/admin/mise-a-jour/journal">Actualiser</a></div>
-  <pre id="maj-journal">{{ journal or '(vide)' }}</pre>
-  <p class="note">Sur le serveur : <code>.maj/derniere.log</code> ; service : <code>systemctl status mcp-memory-maj.path</code>.</p>
+  <div class="titre-bloc"><h2>{{ _("Dernière opération") }}</h2><a class="lien petit" href="/admin/mise-a-jour/journal">{{ _("Actualiser") }}</a></div>
+  <pre id="maj-journal">{{ journal or _('(vide)') }}</pre>
+  <p class="note">{{ _m("Sur le serveur : {journal} ; service : {service}.", journal="<code>.maj/derniere.log</code>"|safe, service="<code>systemctl status mcp-memory-maj.path</code>"|safe) }}</p>
 </section>
 {% endblock %}

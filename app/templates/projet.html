@@ -1,39 +1,40 @@
 {% extends "base.html" %}
+{% from "_sante.html" import pastille_alertes %}
 {% block titre %}{{ projet.titre }} — MCP Memory{% endblock %}
 {% block contenu %}
-{% set genre = 'sous-projet' if parent else 'projet' %}
+{% set sous = parent is not none %}
 {% set base = '/projet/' ~ projet.slug %}
-<nav class="fil-ariane"><a href="/">Accueil</a><span>/</span>{% if parent %}<a href="/projet/{{ parent.slug }}">{{ parent.titre }}</a><span>/</span>{% endif %}<span>{{ projet.titre }}</span></nav>
+<nav class="fil-ariane"><a href="/">{{ _("Accueil") }}</a><span>/</span>{% if parent %}<a href="/projet/{{ parent.slug }}">{{ parent.titre }}</a><span>/</span>{% endif %}<span>{{ projet.titre }}</span></nav>
 {% if msg %}<p class="info">{{ msg }}</p>{% endif %}
 
 <header class="page-tete tete-espace">
   <div class="tete-projet">
     <span class="pastille-projet grande" aria-hidden="true">{{ projet.titre[:1]|upper }}</span>
     <div>
-      <h1>{{ projet.titre }}{% if parent %} <span class="tag">sous-projet</span>{% endif %}</h1>
+      <h1>{{ projet.titre }}{% if parent %} <span class="tag">{{ _("sous-projet") }}</span>{% endif %}</h1>
       {% if projet.description %}<p class="sous">{{ projet.description }}</p>{% endif %}
       {% if info and info.docs %}
       <div class="metriques">
-        <span title="Ce que Claude charge au début d'une conversation">Démarrage : <strong>{{ info.demarrage|tokens }}</strong></span>
-        {% if info.alertes %}<a href="/admin/memoire/sante#sante-{{ projet.slug.split('/')[0] }}" class="pastille {{ 'ko' if info.alertes|selectattr('niveau','equalto','important')|list else 'dispo' }}">{{ info.alertes|length }} point{{ 's' if info.alertes|length > 1 }} de santé</a>{% else %}<span class="pastille ok">Santé OK</span>{% endif %}
+        <span title="{{ _("Ce que Claude charge au début d'une conversation") }}">{{ _("Démarrage :") }} <strong>{{ info.demarrage|tokens }}</strong></span>
+        {% if info.alertes %}{{ pastille_alertes(info.alertes, '/admin/memoire/sante#sante-' ~ projet.slug.split('/')[0]) }}{% else %}<span class="pastille ok">{{ _("Santé OK") }}</span>{% endif %}
       </div>
       {% endif %}
     </div>
   </div>
   <div class="actions">
     <a class="bouton primaire" href="/nouveau?projet={{ projet.slug }}">
-      <svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg>Nouveau document</a>
+      <svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg>{{ _("Nouveau document") }}</a>
   </div>
 </header>
 
 {% set nb_docs = actifs|length + archives|length %}
 <nav class="onglets-espace" aria-label="{{ projet.titre }}">
-  {% for cle, lib in [('documents', 'Documents'), ('sous-projets', 'Sous-projets'), ('resume', 'Fiche résumé'),
-                      ('fichiers', 'Importer / Exporter'), ('parametres', 'Paramètres')] if cle != 'sous-projets' or not parent %}
+  {% for cle, lib in [('documents', _('Documents')), ('sous-projets', _('Sous-projets')), ('resume', _('Fiche résumé')),
+                      ('fichiers', _('Importer / Exporter')), ('parametres', _('Paramètres'))] if cle != 'sous-projets' or not parent %}
   <a href="{{ base }}{{ '?onglet=' ~ cle if cle != 'documents' }}" class="{{ 'actif' if cle == onglet }}"{% if cle == onglet %} aria-current="page"{% endif %}>{{ lib }}
     {%- if cle == 'documents' and nb_docs %} <span class="n">{{ nb_docs }}</span>{% endif %}
     {%- if cle == 'sous-projets' and projet.sous_projets %} <span class="n">{{ projet.sous_projets|length }}</span>{% endif %}
-    {%- if cle == 'resume' and not resume and docs %} <span class="pastille ko">absente</span>{% endif %}</a>
+    {%- if cle == 'resume' and not resume and docs %} <span class="pastille ko">{{ _("absente") }}</span>{% endif %}</a>
   {% endfor %}
 </nav>
 
@@ -43,8 +44,8 @@
   <div class="depot-voile" id="depot-voile" aria-hidden="true">
     <div class="depot-cadre">
       <svg viewBox="0 0 24 24" class="ic"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></svg>
-      <strong>Déposer pour importer dans « {{ projet.titre }} »</strong>
-      <small>fichiers .md · « serveur nas_0145.md » → {{ projet.slug }}/serveur-nas</small>
+      <strong>{{ _("Déposer pour importer dans « {titre} »", titre=projet.titre) }}</strong>
+      <small>{{ _("fichiers .md · « serveur nas_0145.md » → {chemin}", chemin=projet.slug ~ '/serveur-nas') }}</small>
     </div>
   </div>
 </form>
@@ -56,7 +57,7 @@
     <a class="carte-sous-projet" href="/projet/{{ sp.slug }}">
       <strong><svg viewBox="0 0 24 24" class="ic"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>{{ sp.titre }}</strong>
       {% if sp.description %}<span>{{ sp.description }}</span>{% endif %}
-      <span class="note">{{ sp.nb }} document{{ 's' if sp.nb > 1 }}{% if si and si.docs %} · démarrage {{ si.demarrage|tokens }}{% endif %}{% if si and sp.nb and not si.resume %} · sans fiche résumé{% endif %}</span>
+      <span class="note">{{ _n("{n} document", "{n} documents", sp.nb) }}{% if si and si.docs %} · {{ _("démarrage {taille}", taille=si.demarrage|tokens) }}{% endif %}{% if si and sp.nb and not si.resume %} · {{ _("sans fiche résumé") }}{% endif %}</span>
     </a>
   {% endfor %}
   </div>
@@ -67,7 +68,8 @@
     <span class="ligne-titre">{{ i.doc.titre }}
       {% for t in i.doc.tags if t not in projet.slug.split('/') and t != 'archive' %}<span class="tag">{{ t }}</span>{% endfor %}</span>
     <span class="ligne-meta">
-      <span title="Sections lisibles séparément">{{ i.sections }} section{{ 's' if i.sections > 1 }}</span>
+      {% if i.doc.chemin in (bilan_sante().alertes|selectattr('genre', 'equalto', 'a_reverifier')|map(attribute='chemin')) %}<span class="tag a-reverifier" data-bulle="{{ _('Ni modifié ni confirmé depuis plus de {n} jours', n=delai_verification) }}">{{ _("à revérifier") }}</span>{% endif %}
+      {% if i.sections %}<span data-bulle="{{ _('Sections lisibles séparément') }}">{{ _n("{n} section", "{n} sections", i.sections) }}</span>{% endif %}
       <span class="ligne-taille">{{ i.tokens|tokens }}</span>
       <span>{{ i.doc.maj|date_fr(false) }}</span>
     </span>
@@ -78,21 +80,20 @@
 {% if onglet == 'documents' %}
   {% if projet.sous_projets %}
   <section class="bloc">
-    <div class="titre-bloc"><h2>Sous-projets <span class="n">{{ projet.sous_projets|length }}</span></h2></div>
+    <div class="titre-bloc"><h2>{{ _("Sous-projets") }} <span class="n">{{ projet.sous_projets|length }}</span></h2></div>
     {{ grille_sous_projets() }}
   </section>
   {% endif %}
   {% if procedures %}
   <div class="bandeau-directives">
     <svg viewBox="0 0 24 24" class="ic"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
-    <span><strong>Procédures.</strong> Le titre de chaque document est transmis à Claude à chaque connexion ; Claude lit
-      la procédure avant d'effectuer la tâche qu'elle couvre (<a href="/claude/procedures">Claude › Procédures</a>).</span>
+    <span><strong>{{ _("Procédures.") }}</strong> {{ _("Le titre de chaque document est transmis à Claude à chaque connexion ; Claude lit la procédure avant d'effectuer la tâche qu'elle couvre.") }} (<a href="/claude/procedures">{{ _("Claude › Procédures") }}</a>)</span>
   </div>
   {% endif %}
   {% if resume %}
   <div class="liste-lignes">
     <a class="ligne ligne-doc-projet" href="{{ base }}?onglet=resume">
-      <span class="ligne-titre"><strong>Fiche résumé</strong> <span class="note">· ce que Claude lit en premier</span></span>
+      <span class="ligne-titre"><strong>{{ _("Fiche résumé") }}</strong> <span class="note">· {{ _("ce que Claude lit en premier") }}</span></span>
       <span class="ligne-meta"><span class="ligne-taille">{{ resume.tokens|tokens }}</span><span>{{ resume.doc.maj|date_fr(false) }}</span></span>
     </a>
   </div>
@@ -104,80 +105,77 @@
   {% endif %}
   {% if archives %}
   <details class="bloc archives">
-    <summary class="titre-bloc"><h2>Archives <span class="n">{{ archives|length }}</span></h2>
-      <span class="note">journaux et anciennes versions, lus par Claude seulement sur demande · {{ info.tokens_archives|tokens }}</span></summary>
+    <summary class="titre-bloc"><h2>{{ _("Archives") }} <span class="n">{{ archives|length }}</span></h2>
+      <span class="note">{{ _("journaux et anciennes versions, lus par Claude seulement sur demande") }} · {{ info.tokens_archives|tokens }}</span></summary>
     <div class="liste-lignes">{% for i in archives %}{{ ligne_doc(i) }}{% endfor %}</div>
   </details>
   {% endif %}
   {% if not docs and not projet.sous_projets %}
   <div class="vide">
     <span class="icone"><svg viewBox="0 0 24 24" class="ic"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M12 11v6M9 14h6"/></svg></span>
-    <h2>Aucun document</h2>
-    <p>Créez un document, déplacez-y un document existant (bouton « Déplacer » sur sa page),
-       ou glissez des fichiers .md sur cette page.</p>
-    <a class="bouton primaire" href="/nouveau?projet={{ projet.slug }}">Nouveau document</a>
+    <h2>{{ _("Aucun document") }}</h2>
+    <p>{{ _("Créez un document, déplacez-y un document existant (bouton « Déplacer » sur sa page), ou glissez des fichiers .md sur cette page.") }}</p>
+    <a class="bouton primaire" href="/nouveau?projet={{ projet.slug }}">{{ _("Nouveau document") }}</a>
   </div>
   {% endif %}
 
 {# ------------------------------------------------------------------ Sous-projets #}
 {% elif onglet == 'sous-projets' %}
-  <p class="note">Un sous-projet isole un sujet (une machine, un thème) : Claude ne charge que lui
-     (<code>vue_ensemble(projet="{{ projet.slug }}/…")</code>), et une seule ligne apparaît dans l'index du projet.</p>
+  <p class="note">{{ _m("Un sous-projet isole un sujet (une machine, un thème) : Claude ne charge que lui ({appel}), et une seule ligne apparaît dans l'index du projet.", appel='<code>vue_ensemble(projet="'|safe ~ projet.slug ~ '/…")</code>'|safe) }}</p>
   {% if projet.sous_projets %}
   {{ grille_sous_projets() }}
   {% endif %}
   <div class="actions"><a class="bouton" href="/projets/nouveau?parent={{ projet.slug }}">
-    <svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg>Nouveau sous-projet</a></div>
+    <svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg>{{ _("Nouveau sous-projet") }}</a></div>
 
 {# ------------------------------------------------------------------ Fiche résumé #}
 {% elif onglet == 'resume' %}
   {% if resume %}
   <section class="fiche-resume">
     <div class="titre-bloc">
-      <h2>Ce que Claude lit en premier <span class="note">· {{ resume.tokens|tokens }} · {{ resume.doc.maj|date_fr }}</span></h2>
-      <a class="bouton" href="/editer/{{ resume.doc.chemin }}">Modifier</a>
+      <h2>{{ _("Ce que Claude lit en premier") }} <span class="note">· {{ resume.tokens|tokens }} · {{ resume.doc.maj|date_fr }}</span></h2>
+      <a class="bouton" href="/editer/{{ resume.doc.chemin }}">{{ _("Modifier") }}</a>
     </div>
     <div class="prose">{{ resume.doc.contenu|sans_titre(resume.doc.titre)|markdown|cases|liens_documents|safe }}</div>
   </section>
-  <p class="note">Visée : ~500 tokens (machines, adresses, rôles, accès). Document <a href="/doc/{{ resume.doc.chemin }}"><code>{{ resume.doc.chemin }}</code></a>.</p>
+  <p class="note">{{ _("Visée : ~500 tokens (machines, adresses, rôles, accès).") }} {{ _("Document") }} <a href="/doc/{{ resume.doc.chemin }}"><code>{{ resume.doc.chemin }}</code></a>.</p>
   {% else %}
   <div class="vide">
-    <h2>Pas de fiche résumé</h2>
-    <p><code>vue_ensemble</code> n'a rien à présenter à Claude en tête de conversation. Une fiche courte (~500 tokens) :
-       l'essentiel du {{ genre }}, ses machines, adresses, accès.</p>
-    <a class="bouton primaire" href="/nouveau?projet={{ projet.slug }}&nom=resume">Créer <code>{{ projet.slug }}/resume</code></a>
+    <h2>{{ _("Pas de fiche résumé") }}</h2>
+    <p>{{ _m("{outil} n'a rien à présenter à Claude en tête de conversation. Une fiche courte (~500 tokens) : l'essentiel du sujet, ses machines, adresses, accès.", outil="<code>vue_ensemble</code>"|safe) }}</p>
+    <a class="bouton primaire" href="/nouveau?projet={{ projet.slug }}&nom=resume">{{ _m("Créer {chemin}", chemin='<code>'|safe ~ projet.slug ~ '/resume</code>'|safe) }}</a>
   </div>
   {% endif %}
 
 {# ------------------------------------------------------------------ Importer / Exporter #}
 {% elif onglet == 'fichiers' %}
   <section class="carte">
-    <h2>Importer des fichiers .md</h2>
-    <p>Glisser des fichiers <code>.md</code> n'importe où sur cette page, ou :</p>
+    <h2>{{ _("Importer des fichiers .md") }}</h2>
+    <p>{{ _("Glisser des fichiers .md n'importe où sur cette page, ou :") }}</p>
     <div class="actions">
-      <label for="depot-fichiers" class="bouton"><svg viewBox="0 0 24 24" class="ic"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></svg>Choisir des fichiers</label>
-      <label class="case"><input type="checkbox" id="depot-remplacer"> remplacer les documents existants</label>
+      <label for="depot-fichiers" class="bouton"><svg viewBox="0 0 24 24" class="ic"><path d="M12 15V4M7 9l5-5 5 5M5 20h14"/></svg>{{ _("Choisir des fichiers") }}</label>
+      <label class="case"><input type="checkbox" id="depot-remplacer"> {{ _("remplacer les documents existants") }}</label>
     </div>
-    <p class="note">« serveur nas_0145.md » devient <code>{{ projet.slug }}/serveur-nas</code> (suffixe horaire de claude.ai retiré).</p>
+    <p class="note">{{ _m("« serveur nas_0145.md » devient {chemin} (suffixe horaire de claude.ai retiré).", chemin='<code>'|safe ~ projet.slug ~ '/serveur-nas</code>'|safe) }}</p>
   </section>
   <section class="carte">
-    <h2>Exporter</h2>
+    <h2>{{ _("Exporter") }}</h2>
     {% if projet.nb %}
-    <p>Archive <code>.zip</code> de tous les documents du {{ genre }}, archives{{ ' et sous-projets' if projet.sous_projets }} comprises.</p>
-    <div class="actions"><a class="bouton" href="{{ base }}/export">Exporter en .zip</a></div>
-    {% else %}<p class="note">Aucun document à exporter.</p>{% endif %}
+    <p>{{ _("Archive .zip de tous les documents, archives et sous-projets compris.") if projet.sous_projets else _("Archive .zip de tous les documents, archives comprises.") }}</p>
+    <div class="actions"><a class="bouton" href="{{ base }}/export">{{ _("Exporter en .zip") }}</a></div>
+    {% else %}<p class="note">{{ _("Aucun document à exporter.") }}</p>{% endif %}
   </section>
   {% if not parent %}
   <section class="carte">
-    <h2>Fichier pour un projet Claude</h2>
-    <p>À déposer dans le <strong>Contexte</strong> du projet Claude, à la place des anciens fichiers.</p>
+    <h2>{{ _("Fichier pour un projet Claude") }}</h2>
+    <p>{{ _("À déposer dans le Contexte du projet Claude, à la place des anciens fichiers.") }}</p>
     <form method="get" action="/claude/fichier" class="formulaire">
       <input type="hidden" name="categorie" value="{{ projet.slug }}">
-      <label class="case"><input type="radio" name="autonome" value="1" checked> Claude met le contexte à jour tout seul</label>
-      <label class="case"><input type="radio" name="autonome" value=""> Claude propose et attend mon accord</label>
+      <label class="case"><input type="radio" name="autonome" value="1" checked> {{ _("Claude met le contexte à jour tout seul") }}</label>
+      <label class="case"><input type="radio" name="autonome" value=""> {{ _("Claude propose et attend mon accord") }}</label>
       <div class="actions">
-        <button class="primaire">Télécharger</button>
-        <button class="lien petit" formaction="/clients/projet#apercu" name="apercu" value="1">Aperçu</button>
+        <button class="primaire">{{ _("Télécharger") }}</button>
+        <button class="lien petit" formaction="/clients/projet#apercu" name="apercu" value="1">{{ _("Aperçu") }}</button>
       </div>
     </form>
   </section>
@@ -186,34 +184,35 @@
 {# ------------------------------------------------------------------ Paramètres #}
 {% elif onglet == 'parametres' %}
   <section class="carte">
-    <h2>Nom, identifiant, description</h2>
+    <h2>{{ _("Nom, identifiant, description") }}</h2>
     <dl class="maj-versions">
-      <dt>Nom</dt><dd>{{ projet.titre }}</dd>
-      <dt>Identifiant</dt><dd><code>{{ projet.slug }}</code> <span class="note">(préfixe des documents)</span></dd>
-      <dt>Description</dt><dd>{{ projet.description or '—' }}</dd>
+      <dt>{{ _("Nom") }}</dt><dd>{{ projet.titre }}</dd>
+      <dt>{{ _("Identifiant") }}</dt><dd><code>{{ projet.slug }}</code> <span class="note">{{ _("(préfixe des documents)") }}</span></dd>
+      <dt>{{ _("Description") }}</dt><dd>{{ projet.description or '—' }}</dd>
     </dl>
-    <div class="actions"><a class="bouton" href="{{ base }}/modifier">Renommer, décrire</a></div>
+    <div class="actions"><a class="bouton" href="{{ base }}/modifier">{{ _("Renommer, décrire") }}</a></div>
   </section>
   {% if not parent %}
   <section class="carte">
-    <h2>Sous-projets</h2>
-    <p class="note">Pour isoler un sujet : Claude ne chargera que lui.</p>
-    <div class="actions"><a class="bouton" href="/projets/nouveau?parent={{ projet.slug }}">Nouveau sous-projet</a></div>
+    <h2>{{ _("Sous-projets") }}</h2>
+    <p class="note">{{ _("Pour isoler un sujet : Claude ne chargera que lui.") }}</p>
+    <div class="actions"><a class="bouton" href="/projets/nouveau?parent={{ projet.slug }}">{{ _("Nouveau sous-projet") }}</a></div>
   </section>
   {% endif %}
   <section class="carte">
-    <h2>Supprimer le {{ genre }}</h2>
+    {% set supprimer = _('Supprimer le sous-projet') if sous else _('Supprimer le projet') %}
+    <h2>{{ supprimer }}</h2>
     {% if not projet.nb and not projet.sous_projets %}
-    <form method="post" action="{{ base }}/supprimer" onsubmit="return confirm('Supprimer ce {{ genre }} vide ?')">
-      <button class="danger">Supprimer le {{ genre }}</button></form>
+    <form method="post" action="{{ base }}/supprimer" data-confirmer="{{ _('Il est vide : sa suppression est définitive.') }}"
+          data-confirmer-titre="{{ supprimer }} « {{ projet.titre }} » ?" data-confirmer-bouton="{{ _('Supprimer') }}" data-confirmer-danger>
+      <button class="danger">{{ supprimer }}</button></form>
     {% else %}
-    <p class="note">Possible seulement quand il est vide : déplacer ou supprimer d'abord ses
-      {{ projet.nb }} document(s){{ ' et ses sous-projets' if projet.sous_projets }}.</p>
+    <p class="note">{% if projet.sous_projets %}{{ _n("Possible seulement quand il est vide : déplacer ou supprimer d'abord son document et ses sous-projets.", "Possible seulement quand il est vide : déplacer ou supprimer d'abord ses {n} documents et ses sous-projets.", projet.nb) }}{% else %}{{ _n("Possible seulement quand il est vide : déplacer ou supprimer d'abord son document.", "Possible seulement quand il est vide : déplacer ou supprimer d'abord ses {n} documents.", projet.nb) }}{% endif %}</p>
     {% endif %}
   </section>
 {% endif %}
 
-<script>
+<script nonce="{{ csp_nonce(request) }}">
 // Glisser-déposer de fichiers Markdown (tous les onglets) : envoi groupé, résultat par fichier.
 (function () {
   var form = document.getElementById("depot"), zone = document.getElementById("depot-voile"),
@@ -227,7 +226,7 @@
     if (remplacer && remplacer.checked) donnees.append("remplacer", "1");
     form.classList.add("envoi");
     liste.hidden = false;
-    liste.innerHTML = "<li>Envoi de " + fichiers.length + " fichier(s)…</li>";
+    liste.innerHTML = "<li>" + UI.tn({{ _("Envoi d'un fichier…")|tojson }}, {{ _("Envoi de {n} fichiers…")|tojson }}, fichiers.length) + "</li>";
     fetch(form.dataset.url, {method: "POST", body: donnees})
       .then(function (r) { return r.ok ? r.json() : r.json().then(function (e) { throw new Error(e.detail || r.status); }); })
       .then(function (d) {
@@ -237,16 +236,16 @@
           var li = document.createElement("li"), bon = r.etat === "créé" || r.etat === "mis à jour";
           if (bon) ok++;
           li.className = bon ? "ok" : (r.etat === "ignoré" ? "ignore" : "ko");
-          li.textContent = r.fichier + " → " + (r.chemin || "") + " : " + r.etat + (r.detail ? " (" + r.detail + ")" : "");
+          li.textContent = r.fichier + " → " + (r.chemin || "") + {{ _(" :")|tojson }} + " " + (r.libelle || r.etat) + (r.detail ? " (" + r.detail + ")" : "");
           liste.appendChild(li);
         });
         if (ok) {
           var li = document.createElement("li");
-          li.innerHTML = '<a href="{{ base }}">Voir les documents</a>';
+          li.innerHTML = '<a href="{{ base }}">' + {{ _("Voir les documents")|tojson }} + '</a>';
           liste.appendChild(li);
         }
       })
-      .catch(function (e) { liste.innerHTML = '<li class="ko">Échec de l\'envoi : ' + e.message + "</li>"; })
+      .catch(function (e) { var li = document.createElement("li"); li.className = "ko"; li.textContent = UI.t({{ _("Échec de l'envoi : {erreur}")|tojson }}, {erreur: e.message}); liste.innerHTML = ""; liste.appendChild(li); })
       .finally(function () { form.classList.remove("envoi"); champ.value = ""; });
   }
   champ.addEventListener("change", function () { envoyer(champ.files); });

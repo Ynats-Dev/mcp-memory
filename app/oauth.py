@@ -27,6 +27,8 @@ from urllib.parse import urlparse
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
+from . import i18n
+from .i18n import _
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -42,7 +44,12 @@ DUREE_ACCES = 3600                 # 1 h, renouvelé automatiquement par le clie
 DUREE_RAFRAICHISSEMENT = 90 * 86400  # 90 jours sans usage → nouvelle connexion
 DUREE_DEMANDE = 600                # page de connexion valable 10 min
 DUREE_CODE = 300
-ECHECS_MAX, FENETRE_ECHECS = 5, 900  # 5 mauvais mots de passe / 15 min → blocage
+# Mauvais mots de passe sur 15 min : 5 bloquent l'adresse du client, 20 (toutes adresses) bloquent
+# tout le monde, contre une force brute qui changerait d'adresse.
+FENETRE_ECHECS, ECHECS_MAX, ECHECS_MAX_GLOBAL = 900, 5, 20
+# Mémoire bornée : l'enregistrement des clients et les demandes d'autorisation sont ouverts sans mot de passe.
+CLIENTS_MAX = 100   # au-delà, les plus anciens sans jeton actif sont oubliés
+DEMANDES_MAX = 100  # demandes d'autorisation en attente ; au-delà, la plus ancienne est abandonnée
 
 REDIRECTIONS_AUTORISEES = [
     "https://claude.ai/api/mcp/auth_callback",
@@ -74,7 +81,7 @@ class FournisseurOAuth:
         self._etat = self._charger()
         self._demandes: dict[str, tuple[float, str, AuthorizationParams]] = {}
         self._codes: dict[str, AuthorizationCode] = {}
-        self._echecs: list[float] = []
+        self._echecs: list[tuple[float, str]] = []  # (date, adresse) ; au plus ECHECS_MAX_GLOBAL
 
     # --------------------------------------------------------- persistance
     def _charger(self) -> dict:
@@ -103,21 +110,42 @@ class FournisseurOAuth:
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         for uri in client_info.redirect_uris or []:
             if not redirection_autorisee(str(uri), self.extras):
-                raise RegistrationError("invalid_redirect_uri", f"Adresse de retour non autorisée : {uri}")
+                raise RegistrationError("invalid_redirect_uri", _("Adresse de retour non autorisée : {uri}", uri=uri))
         with self._verrou:
-            self._etat["clients"][client_info.client_id] = client_info.model_dump(mode="json")
+            clients = self._etat["clients"]
+            if client_info.client_id not in clients and len(clients) >= CLIENTS_MAX:
+                self._oublier_clients(len(clients) - CLIENTS_MAX + 1)
+                if len(clients) >= CLIENTS_MAX:
+                    raise RegistrationError("invalid_client_metadata",
+                                            _("Trop de clients enregistrés : réessayez plus tard."))
+            clients[client_info.client_id] = client_info.model_dump(mode="json")
             self._sauver()
+
+    def _oublier_clients(self, nombre: int) -> None:
+        """Retire jusqu'à `nombre` clients, les plus anciens d'abord, parmi ceux sans jeton actif
+        (ceux qui en ont un restent : leur session continue)."""
+        maintenant = time.time()
+        actifs = {v["client_id"] for table in ("acces", "rafraichissement")
+                  for v in self._etat[table].values() if v["expire"] > maintenant}
+        inactifs = sorted((c.get("client_id_issued_at") or 0, cid)
+                          for cid, c in self._etat["clients"].items() if cid not in actifs)
+        for _date, cid in inactifs[:nombre]:
+            del self._etat["clients"][cid]
 
     # -------------------------------------------------------- autorisation
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         maintenant = time.time()
         self._demandes = {k: v for k, v in self._demandes.items() if v[0] > maintenant}
+        while len(self._demandes) >= DEMANDES_MAX:  # la plus ancienne (première insérée) est abandonnée
+            del self._demandes[next(iter(self._demandes))]
+        self._codes = {k: c for k, c in self._codes.items() if c.expires_at > maintenant}
         demande = secrets.token_urlsafe(32)
         self._demandes[demande] = (maintenant + DUREE_DEMANDE, client.client_id, params)
         return f"{self.url_publique}/oauth/connexion?demande={demande}"
 
     async def page_connexion(self, request: Request) -> Response:
         """GET : formulaire ; POST : vérifie le mot de passe puis renvoie vers le client."""
+        i18n.definir(i18n.choisir(None, request.headers.get("accept-language")))  # page vue par l'utilisateur
         if request.method == "POST":
             form = await request.form()
             demande = str(form.get("demande", ""))
@@ -125,17 +153,17 @@ class FournisseurOAuth:
             demande = request.query_params.get("demande", "")
         entree = self._demandes.get(demande)
         if not entree or entree[0] < time.time():
-            return _page("Demande expirée", "<p>Relancez la connexion depuis Claude.</p>", 400)
-        _, client_id, params = entree
+            return _page(_("Demande expirée"), "<p>" + _("Relancez la connexion depuis Claude.") + "</p>", 400)
+        _expire, client_id, params = entree
         client = await self.get_client(client_id)
         nom = html.escape((client.client_name if client else None) or client_id)
         hote = html.escape(urlparse(str(params.redirect_uri)).netloc)
 
         erreur = ""
         if request.method == "POST":
-            self._echecs = [t for t in self._echecs if t > time.time() - FENETRE_ECHECS]
-            if len(self._echecs) >= ECHECS_MAX:
-                return _page("Trop d'essais", "<p>Réessayez dans 15 minutes.</p>", 429)
+            ip = request.client.host if request.client else "?"
+            if self._bloque(ip):
+                return _page(_("Trop d'essais"), "<p>" + _("Réessayez dans 15 minutes.") + "</p>", 429)
             fourni = str(form.get("mot_de_passe", "")).encode()
             if hmac.compare_digest(fourni, self.mot_de_passe):
                 del self._demandes[demande]
@@ -153,20 +181,28 @@ class FournisseurOAuth:
                 )
                 cible = construct_redirect_uri(str(params.redirect_uri), code=code, state=params.state)
                 return RedirectResponse(cible, status_code=302)
-            self._echecs.append(time.time())
+            self._echecs.append((time.time(), ip))
             await asyncio.sleep(1)
-            erreur = '<p class="err">Mot de passe incorrect.</p>'
+            erreur = '<p class="err">' + html.escape(_("Mot de passe incorrect.")) + "</p>"
 
         corps = f"""
-<p><strong>{nom}</strong> demande l'accès en lecture et en écriture au contexte partagé.</p>
-<p class="petit">Retour vers : {hote}</p>
+<p>{_("{nom} demande l'accès en lecture et en écriture au contexte partagé.", nom=f"<strong>{nom}</strong>")}</p>
+<p class="petit">{_("Retour vers : {hote}", hote=hote)}</p>
 {erreur}
 <form method="post" action="/oauth/connexion">
   <input type="hidden" name="demande" value="{html.escape(demande)}">
-  <input type="password" name="mot_de_passe" placeholder="Mot de passe" autofocus required>
-  <button type="submit">Autoriser</button>
+  <input type="password" name="mot_de_passe" placeholder="{html.escape(_("Mot de passe"))}" autofocus required>
+  <button type="submit">{_("Autoriser")}</button>
 </form>"""
-        return _page("Autoriser l'accès", corps)
+        return _page(_("Autoriser l'accès"), corps)
+
+    def _bloque(self, ip: str) -> bool:
+        """Trop d'échecs récents pour cette adresse, ou pour toutes. L'adresse vient d'uvicorn : celle
+        du client, ou de X-Forwarded-For si la connexion arrive d'un proxy de PROXIES_CONFIANCE."""
+        limite = time.time() - FENETRE_ECHECS
+        self._echecs = [(t, a) for t, a in self._echecs if t > limite]
+        return (len(self._echecs) >= ECHECS_MAX_GLOBAL
+                or sum(1 for _t, a in self._echecs if a == ip) >= ECHECS_MAX)
 
     async def load_authorization_code(self, client, authorization_code: str) -> AuthorizationCode | None:
         code = self._codes.get(authorization_code)
@@ -223,7 +259,7 @@ class FournisseurOAuth:
 
 
 def _page(titre: str, corps: str, statut: int = 200) -> HTMLResponse:
-    return HTMLResponse(f"""<!doctype html><html lang="fr"><head><meta charset="utf-8">
+    return HTMLResponse(f"""<!doctype html><html lang="{i18n.langue()}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>MCP Memory — {titre}</title>
 <style>
 body{{font-family:system-ui,sans-serif;background:#f4f4f5;color:#18181b;display:grid;place-items:center;min-height:100vh;margin:0;padding:16px}}

@@ -1,76 +1,77 @@
 {% extends "espace.html" %}
 {% block onglet %}
 <section class="carte" id="creer">
-  <h2>{{ 'Modifier la règle' if saisie.ancien_id else 'Créer une règle' }}</h2>
+  <h2>{{ _('Modifier la règle') if saisie.ancien_id else _('Créer une règle') }}</h2>
   <form method="post" action="/regles/simple" class="formulaire phrase-regle">
     <input type="hidden" name="ancien_id" value="{{ saisie.ancien_id|default('') }}">
     <div class="phrase">
-      <span>Quand Claude veut</span>
+      <span>{{ _("Quand Claude veut") }}</span>
       <select name="action" id="action" required>
-        <option value="">— choisir —</option>
+        <option value="">{{ _("— choisir —") }}</option>
         {% for cle, a in actions.items() %}
-        <option value="{{ cle }}" data-cible="{{ a.cible or '' }}" data-facultative="{{ '1' if a.cible_facultative }}"
-                {{ 'selected' if saisie.action == cle }}>{{ a.libelle }}</option>
+        <option value="{{ cle }}" data-cible="{{ _(a.cible) if a.cible else '' }}" data-facultative="{{ '1' if a.cible_facultative }}"
+                {{ 'selected' if saisie.action == cle }}>{{ _(a.libelle) }}</option>
         {% endfor %}
       </select>
       <input name="cible" id="cible" value="{{ saisie.cible|default('') }}" placeholder="" hidden>
-      <span>alors</span>
+      <span>{{ _("alors") }}</span>
       <select name="decision" id="decision">
-        {% for cle, lib in decisions.items() %}<option value="{{ cle }}" {{ 'selected' if (saisie.decision|default('ask')) == cle }}>{{ lib }}</option>{% endfor %}
+        {% for cle, lib in decisions.items() %}<option value="{{ cle }}" {{ 'selected' if (saisie.decision|default('ask')) == cle }}>{{ _(lib) }}</option>{% endfor %}
       </select>
     </div>
-    <label id="bloc-message">Message <small class="note" id="aide-message">facultatif : ce que Claude (et vous) verrez</small>
+    <label id="bloc-message">{{ _("Message") }} <small class="note" id="aide-message">{{ _("facultatif : ce que Claude (et vous) verrez") }}</small>
       <input name="message" id="message" value="{{ saisie.message|default('') }}"
-             placeholder="Ex. : rien n'est publié sans mon accord."></label>
+             placeholder="{{ _("Ex. : rien n'est publié sans mon accord.") }}"></label>
     <div class="actions">
-      <button class="primaire">{{ 'Enregistrer' if saisie.ancien_id else 'Créer la règle' }}</button>
-      {% if saisie.ancien_id %}<a class="lien" href="/claude/hooks/mes-regles">Annuler</a>{% endif %}
+      <button class="primaire">{{ _('Enregistrer') if saisie.ancien_id else _('Créer la règle') }}</button>
+      {% if saisie.ancien_id %}<a class="lien" href="/claude/hooks/mes-regles">{{ _("Annuler") }}</a>{% endif %}
     </div>
-    <p class="note">Exemple : « Ne jamais pousser sur GitHub au nom de Claude » = activer <em>Jamais de commit ni
-       de PR signé Claude</em> (<a href="/claude/hooks">règles prêtes à l'emploi</a>), et au besoin
-       « Quand Claude veut pousser du code vers un dépôt contenant <code>github</code> : me demander ».</p>
+    <p class="note">{{ _m("Exemple : « Ne jamais pousser sur GitHub au nom de Claude » = activer <em>Jamais de commit ni de PR signé Claude</em> (<a href=\"/claude/hooks\">règles prêtes à l'emploi</a>), et au besoin « Quand Claude veut pousser du code vers un dépôt contenant <code>github</code> : me demander ».") }}</p>
   </form>
 </section>
 
 <section class="bloc">
-  <div class="titre-bloc"><h2>Mes règles <span class="n">{{ mes_regles|length }}</span></h2></div>
+  <div class="titre-bloc"><h2>{{ _("Mes règles") }} <span class="n">{{ mes_regles|length }}</span></h2></div>
   {% if mes_regles %}
   <div class="liste-lignes">
   {% for r in mes_regles %}
     <div class="ligne regle {{ 'inactive' if not r.actif }}" id="r-{{ r.id }}">
       <span class="ligne-titre">
-        <span class="pastille {{ {'deny': 'ko', 'ask': 'dispo', 'allow': 'ok', 'contexte': ''}[r.decision] }}">{{ decisions[r.decision]|capitalize }}</span>
-        <span>{{ phrase(r) }}{% if not r.action %} <span class="tag" title="Créée en mode avancé">avancée</span>{% endif %}</span>
+        <span class="pastille {{ {'deny': 'ko', 'ask': 'dispo', 'allow': 'ok', 'contexte': ''}[r.decision] }}">{{ _(decisions[r.decision])|capitalize }}</span>
+        <span>{{ phrase(r) }}{% if not r.action %} <span class="tag" title="{{ _('Créée en mode avancé') }}">{{ _("avancée") }}</span>{% endif %}</span>
       </span>
       <span class="ligne-meta regle-meta">
-        {% if r.action %}<a class="lien petit" href="/claude/hooks/mes-regles?modifier={{ r.id }}#creer">Modifier</a>
-        {% else %}<a class="lien petit" href="/regles/{{ r.id }}/modifier">Modifier</a>{% endif %}
+        {% if r.action %}<a class="lien petit" href="/claude/hooks/mes-regles?modifier={{ r.id }}#creer">{{ _("Modifier") }}</a>
+        {% else %}<a class="lien petit" href="/regles/{{ r.id }}/modifier">{{ _("Modifier") }}</a>{% endif %}
         <form method="post" action="/regles/{{ r.id }}/basculer"><input type="hidden" name="mode" value="simple">
-          <button class="lien petit">{{ 'Désactiver' if r.actif else 'Activer' }}</button></form>
-        <form method="post" action="/regles/{{ r.id }}/supprimer" onsubmit="return confirm('Supprimer cette règle ?')">
-          <input type="hidden" name="mode" value="simple"><button class="lien petit danger">Supprimer</button></form>
+          <button class="lien petit">{{ _('Désactiver') if r.actif else _('Activer') }}</button></form>
+        <form method="post" action="/regles/{{ r.id }}/supprimer" data-confirmer="{{ _("Claude Code ne l'appliquera plus.") }}"
+              data-confirmer-titre="{{ _('Supprimer cette règle ?') }}" data-confirmer-bouton="{{ _('Supprimer') }}" data-confirmer-danger>
+          <input type="hidden" name="mode" value="simple"><button class="lien petit danger">{{ _("Supprimer") }}</button></form>
       </span>
     </div>
   {% endfor %}
   </div>
   {% else %}
-  <p class="note">Aucune règle personnelle pour l'instant : utilisez « Créer une règle » ci-dessus.</p>
+  <p class="note">{{ _("Aucune règle personnelle pour l'instant : utilisez « Créer une règle » ci-dessus.") }}</p>
   {% endif %}
 </section>
 
-<script>
+<script nonce="{{ csp_nonce(request) }}">
 (function () {  // champ texte et message selon l'action et la décision choisies
   var action = document.getElementById("action"), cible = document.getElementById("cible"),
       decision = document.getElementById("decision"), message = document.getElementById("message"),
       aide = document.getElementById("aide-message");
+  var FACULTATIF = {{ _(" (facultatif)")|tojson }}, OBLIGATOIRE = {{ _("obligatoire : la consigne rappelée à Claude")|tojson }},
+      AIDE = {{ _("facultatif : ce que Claude (et vous) verrez")|tojson }};
   function maj() {
     var o = action.options[action.selectedIndex], lib = o ? o.dataset.cible : "";
     cible.hidden = !lib;
-    cible.placeholder = lib ? lib + (o.dataset.facultative ? " (facultatif)" : "") : "";
+    cible.placeholder = lib ? lib + (o.dataset.facultative ? FACULTATIF : "") : "";
     cible.required = !!lib && !o.dataset.facultative;
     var consigne = decision.value === "contexte";
     message.required = consigne;
-    aide.textContent = consigne ? "obligatoire : la consigne rappelée à Claude" : "facultatif : ce que Claude (et vous) verrez";
+    aide.textContent = consigne ? OBLIGATOIRE : AIDE;
   }
   action.addEventListener("change", maj); decision.addEventListener("change", maj); maj();
 })();

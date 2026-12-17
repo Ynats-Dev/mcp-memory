@@ -1,0 +1,15 @@
+{# Pastille de santé d'un projet : « 1 à corriger · 2 conseils » (rouge s'il y a quelque chose à corriger). #}
+{% macro pastille_alertes(alertes, lien) -%}
+{%- set imp = alertes|selectattr('niveau', 'equalto', 'important')|list|length -%}
+{%- set cons = alertes|length - imp -%}
+<a href="{{ lien }}" class="pastille {{ 'ko' if imp else 'dispo' }}">
+  {%- if imp %}{{ _("{n} à corriger", n=imp) }}{% endif %}{% if imp and cons %} · {% endif %}
+  {%- if cons %}{{ _n("{n} conseil", "{n} conseils", cons) }}{% endif %}</a>
+{%- endmacro %}
+
+{# Résumé court d'une contradiction, pour l'accueil et les bandeaux. #}
+{% macro titre_contradiction(c) -%}
+{% set sujet %}<strong>{{ c.sujet }}</strong>{% endset %}
+{%- if c.genre == 'machine' %}{{ _m("Machine {sujet} : {n} adresses différentes", sujet=sujet, n=c.valeurs|length) }}
+{%- else %}{{ _m("Adresse {sujet} : {n} machines différentes", sujet=sujet, n=c.valeurs|length) }}{% endif %}
+{%- endmacro %}

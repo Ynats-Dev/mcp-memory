@@ -1,33 +1,55 @@
 {% extends "base.html" %}
+{% from "_sante.html" import pastille_alertes, titre_contradiction %}
 {% block contenu %}
 {% if msg %}<p class="info">{{ msg }}</p>{% endif %}
 
 {% if not total and not projets %}
   <div class="vide">
     <span class="icone"><svg viewBox="0 0 24 24" class="ic"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></svg></span>
-    <h2>Le contexte est vide</h2>
-    <p>Commencez par créer un projet : il regroupe les documents d'un même sujet
-       et sert de périmètre au fichier de projet pour Claude.</p>
-    <a class="bouton primaire" href="/projets/nouveau">Créer un projet</a>
+    <h2>{{ _("Le contexte est vide") }}</h2>
+    <p>{{ _("Commencez par créer un projet : il regroupe les documents d'un même sujet et sert de périmètre au fichier de projet pour Claude.") }}</p>
+    <a class="bouton primaire" href="/projets/nouveau">{{ _("Créer un projet") }}</a>
   </div>
 {% else %}
 
-<section class="bienvenue">
+<header class="page-tete">
   <div>
-    <p class="surtitre">MCP Memory</p>
-    <h1>Que cherchez-vous ?</h1>
+    <h1>{{ _("Contexte partagé") }}</h1>
+    <p class="sous">{{ _n("{n} projet", "{n} projets", projets|length) }} · {{ _n("{n} document", "{n} documents", total) }}
+      <span class="seulement-ordinateur"> · {{ _("rechercher :") }} <kbd>/</kbd> · {{ _("aller à… :") }}
+        <button type="button" class="lien-palette" data-palette><kbd class="touche-palette">⌘K</kbd></button></span></p>
   </div>
-  <form action="/" method="get" class="grande-recherche" role="search">
-    <svg viewBox="0 0 24 24" class="ic"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg>
-    <input type="search" name="q" placeholder="Un serveur, une adresse IP, une commande…" aria-label="Rechercher dans tous les documents" autofocus>
-    <button class="primaire">Rechercher</button>
-  </form>
+</header>
+{# Sur ordinateur, la recherche est dans la barre latérale (masquée sur mobile) : ce champ ne sert qu'au mobile. #}
+<form action="/" method="get" class="grande-recherche seulement-mobile" role="search">
+  <svg viewBox="0 0 24 24" class="ic"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg>
+  <input type="search" name="q" placeholder="{{ _('Un serveur, une adresse IP, une commande…') }}" aria-label="{{ _('Rechercher dans tous les documents') }}">
+  <button class="primaire">{{ _("Rechercher") }}</button>
+</form>
+
+{% set bilan = bilan_sante() %}
+{% if bilan.a_corriger or bilan.conseils %}
+<section class="carte carte-sante {{ 'a-corriger' if bilan.a_corriger }}">
+  <div class="carte-sante-tete">
+    <h2><svg viewBox="0 0 24 24" class="ic"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>{{ _("À vérifier dans la mémoire") }}</h2>
+    <a class="bouton petit" href="/admin/memoire/sante">{{ _("Tout voir") }}</a>
+  </div>
+  <ul class="carte-sante-liste">
+    {% for c in bilan.contradictions[:3] %}
+      <li><span class="pastille ko">{{ _("Contradiction") }}</span><span>{{ titre_contradiction(c) }}</span></li>
+    {% endfor %}
+    {% for a in (bilan.alertes|selectattr('niveau', 'equalto', 'important')|list)[:3 - bilan.contradictions[:3]|length] %}
+      <li><span class="pastille ko">{{ _("À corriger") }}</span><span><code>{{ a.chemin }}</code> : {{ a.message }}</span></li>
+    {% endfor %}
+  </ul>
+  <p class="note">{% if bilan.a_corriger %}{{ _n("{n} point à corriger", "{n} points à corriger", bilan.a_corriger) }}{% endif %}{% if bilan.a_corriger and bilan.conseils %} · {% endif %}{% if bilan.conseils %}{{ _n("{n} conseil", "{n} conseils", bilan.conseils) }}{% endif %}</p>
 </section>
+{% endif %}
 
 <div class="titre-bloc">
-  <h2>Projets <span class="n">{{ projets|length }}</span></h2>
+  <h2>{{ _("Projets") }} <span class="n">{{ projets|length }}</span></h2>
   <div class="actions">
-    <a class="bouton" href="/projets/nouveau"><svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg>Nouveau projet</a>
+    <a class="bouton" href="/projets/nouveau"><svg viewBox="0 0 24 24" class="ic"><path d="M12 5v14M5 12h14"/></svg>{{ _("Nouveau projet") }}</a>
   </div>
 </div>
 
@@ -41,20 +63,20 @@
       <span class="pastille-projet grande" aria-hidden="true">{{ p.titre[:1]|upper }}</span>
       <span>
         <span class="carte-projet-titre">{{ p.titre }}</span>
-        <span class="carte-projet-desc">{{ p.description or (i.resume.doc.contenu|apercu if i and i.resume else 'Aucune description') }}</span>
+        <span class="carte-projet-desc">{{ p.description or (i.resume.doc.contenu|apercu if i and i.resume else _('Aucune description')) }}</span>
       </span>
     </a>
     <dl class="carte-projet-stats">
-      <div><dt>Documents</dt><dd>{{ nb_actifs }}{% if nb_archives %} <span class="note">+ {{ nb_archives }} archive{{ 's' if nb_archives > 1 }}</span>{% endif %}{% if p.sous_projets %} <span class="note">· {{ p.sous_projets|length }} sous-projet{{ 's' if p.sous_projets|length > 1 }}</span>{% endif %}</dd></div>
-      <div><dt>Démarrage</dt><dd title="Ce que Claude charge au début d'une conversation de ce projet">{{ i.demarrage|tokens if i and i.docs else '—' }}</dd></div>
-      <div><dt>Modifié</dt><dd>{{ i.maj|date_fr(false) if i and i.maj else '—' }}</dd></div>
+      <div><dt>{{ _("Documents") }}</dt><dd>{{ nb_actifs }}{% if nb_archives %} <span class="note">{{ _n("+ {n} archive", "+ {n} archives", nb_archives) }}</span>{% endif %}{% if p.sous_projets %} <span class="note">· {{ _n("{n} sous-projet", "{n} sous-projets", p.sous_projets|length) }}</span>{% endif %}</dd></div>
+      <div><dt>{{ _("Démarrage") }}</dt><dd title="{{ _('Ce que Claude charge au début d’une conversation de ce projet') }}">{{ i.demarrage|tokens if i and i.docs else '—' }}</dd></div>
+      <div><dt>{{ _("Modifié") }}</dt><dd>{{ i.maj|date_fr(false) if i and i.maj else '—' }}</dd></div>
     </dl>
     <div class="carte-projet-pied">
       {% if i and i.alertes %}
-        <a href="/admin/memoire/sante#sante-{{ p.slug }}" class="pastille {{ 'ko' if i.alertes|selectattr('niveau','equalto','important')|list else 'dispo' }}">{{ i.alertes|length }} point{{ 's' if i.alertes|length > 1 }} de santé</a>
-      {% elif i and i.docs %}<span class="pastille ok">Santé OK</span>
-      {% else %}<span class="pastille">Vide</span>{% endif %}
-      <a class="lien petit" href="/nouveau?projet={{ p.slug }}">+ Document</a>
+        {{ pastille_alertes(i.alertes, '/admin/memoire/sante#sante-' ~ p.slug) }}
+      {% elif i and i.docs %}<span class="pastille ok">{{ _("Santé OK") }}</span>
+      {% else %}<span class="pastille">{{ _("Vide") }}</span>{% endif %}
+      <a class="lien petit" href="/nouveau?projet={{ p.slug }}">+ {{ _("Document") }}</a>
     </div>
   </article>
 {% endfor %}
@@ -64,20 +86,18 @@
   <div class="bandeau-directives">
     <svg viewBox="0 0 24 24" class="ic"><path d="M6 3h12v18l-6-4-6 4z"/></svg>
     {% if directives %}
-    <span><strong><a href="/claude/directives">Directives globales</a></strong> — transmises à Claude à chaque connexion,
-      dans tous les clients ({{ directives.contenu|length // 4 }} tokens environ).
-      {% if projets|selectattr('slug', 'equalto', 'procedures')|list %}Procédures : <a href="/claude/procedures">Claude › Procédures</a>.{% endif %}</span>
+    <span><strong><a href="/claude/directives">{{ _("Directives globales") }}</a></strong> — {{ _("transmises à Claude à chaque connexion, dans tous les clients ({n} tokens environ).", n=directives.contenu|length // 4) }}
+      {% if projets|selectattr('slug', 'equalto', 'procedures')|list %}{{ _("Procédures :") }} <a href="/claude/procedures">{{ _("Claude › Procédures") }}</a>.{% endif %}</span>
     {% else %}
-    <span><strong>Aucune directive globale.</strong> Les consignes du document <code>directives</code> (langue, règles Git…)
-      sont transmises à Claude à chaque connexion. <a href="/nouveau?nom=directives">Créer le document</a></span>
+    <span><strong>{{ _("Aucune directive globale.") }}</strong> {{ _m("Les consignes du document {doc} (langue, règles Git…) sont transmises à Claude à chaque connexion.", doc="<code>directives</code>"|safe) }} <a href="/nouveau?nom=directives">{{ _("Créer le document") }}</a></span>
     {% endif %}
   </div>
 </section>
 
 {% if sans_projet %}
 <section class="bloc" id="sans-projet">
-  <div class="titre-bloc"><h2>Sans projet <span class="n">{{ sans_projet|length }}</span></h2></div>
-  <p class="note">Ouvrir un document puis « Déplacer » pour le ranger dans un projet.</p>
+  <div class="titre-bloc"><h2>{{ _("Sans projet") }} <span class="n">{{ sans_projet|length }}</span></h2></div>
+  <p class="note">{{ _("Ouvrir un document puis « Déplacer » pour le ranger dans un projet.") }}</p>
   <div class="liste-lignes">
     {% for d in sans_projet %}<a class="ligne" href="/doc/{{ d.chemin }}"><span class="ligne-titre">{{ d.titre }}</span><span class="ligne-meta">{{ d.maj|date_fr(false) }}</span></a>{% endfor %}
   </div>
@@ -86,18 +106,19 @@
 
 <div class="deux-colonnes">
   <section class="bloc">
-    <div class="titre-bloc"><h2>Modifiés récemment</h2></div>
+    <div class="titre-bloc"><h2>{{ _("Modifiés récemment") }}</h2></div>
     <div class="liste-lignes">
+    {% set a_reverifier = bilan.alertes|selectattr('genre', 'equalto', 'a_reverifier')|map(attribute='chemin')|list %}
     {% for d in recents %}
       <a class="ligne" href="/doc/{{ d.chemin }}">
         <span class="ligne-titre">{{ d.titre }}</span>
-        <span class="ligne-meta"><span class="tag">{{ titres.get(d.categorie, 'Sans projet') }}</span> {{ d.maj|date_fr }}</span>
+        <span class="ligne-meta">{% if d.chemin in a_reverifier %}<span class="tag a-reverifier" data-bulle="{{ _('Ni modifié ni confirmé depuis plus de {n} jours', n=delai_verification) }}">{{ _("à revérifier") }}</span>{% endif %}<span class="tag">{{ titres.get(d.categorie, _('Sans projet')) }}</span> {{ d.maj|date_fr }}</span>
       </a>
     {% endfor %}
     </div>
   </section>
   <section class="bloc">
-    <div class="titre-bloc"><h2>Activité</h2><a class="lien petit" href="/admin/historique">Tout l'historique →</a></div>
+    <div class="titre-bloc"><h2>{{ _("Activité") }}</h2><a class="lien petit" href="/admin/historique">{{ _("Tout l'historique") }} →</a></div>
     <ol class="fil">
     {% for r in activite %}
       <li><a href="/commit/{{ r.sha }}">{{ r.message }}</a>

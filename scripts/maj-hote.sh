@@ -9,6 +9,12 @@
 # à défaut DEPOT_DEFAUT / BRANCHE_DEFAUT ci-dessous. Il est suivi par un remote dédié
 # « reference » : le remote « origin » du dossier n'est jamais modifié.
 #
+# L'interface ne choisit que parmi les dépôts autorisés ICI, sur l'hôte : DEPOT_DEFAUT et les
+# adresses du fichier depots-autorises (une par ligne, « # » pour un commentaire), hors de .maj
+# donc hors de portée du conteneur. Sans cela, une session web suffirait à faire construire et
+# exécuter sur l'hôte le code de n'importe quel dépôt. À sa création, le fichier reprend le dépôt
+# déjà configuré (installations antérieures à cette règle).
+#
 # L'interface web ne peut que déposer le mot « verifier » ou « appliquer » dans .maj/demande :
 # elle n'a accès ni à Docker ni au dépôt. L'état est publié dans .maj/etat.json (lu par l'interface)
 # et le journal de la dernière opération dans .maj/derniere.log.
@@ -22,6 +28,7 @@ ETAT="$MAJ/etat.json"
 LOG="$MAJ/derniere.log"
 DEMANDE="$MAJ/demande"
 CONFIG="$MAJ/depot"
+AUTORISES="$DIR/depots-autorises"
 DEPOT_DEFAUT="https://github.com/Ynats-Dev/mcp-memory.git"
 BRANCHE_DEFAUT="master"
 cd "$DIR" || exit 1
@@ -54,18 +61,31 @@ url_valide() {
     && ! [[ "$1" =~ ^https?://[^/@]*:[^/@]*@ ]]   # pas d'identifiants dans l'adresse
 }
 branche_valide() { [[ "$1" =~ ^[A-Za-z0-9._/-]{1,100}$ && "$1" != -* && "$1" != *..* ]]; }
-DEPOT="$DEPOT_DEFAUT" BRANCHE="$BRANCHE_DEFAUT" CONFIG_ERREUR=""
+autorises() {  # adresses du fichier depots-autorises, une par ligne, sans commentaires ni blancs
+  [ -f "$AUTORISES" ] && sed -e 's/\r$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$AUTORISES" | grep -v -e '^#' -e '^$'
+}
+depot_autorise() { [ "$1" = "$DEPOT_DEFAUT" ] || autorises | grep -qxF -- "$1"; }
+DEPOT="$DEPOT_DEFAUT" BRANCHE="$BRANCHE_DEFAUT" CONFIG_ERREUR="" u="" b=""
 if [ -f "$CONFIG" ]; then
   u="$(sed -n 's/^url=//p' "$CONFIG" | head -1 | tr -d '\r')"
   b="$(sed -n 's/^branche=//p' "$CONFIG" | head -1 | tr -d '\r')"
-  if [ -n "$u" ] && url_valide "$u"; then DEPOT="$u"; elif [ -n "$u" ]; then CONFIG_ERREUR="adresse invalide dans .maj/depot"; fi
-  if [ -n "$b" ] && branche_valide "$b"; then BRANCHE="$b"; elif [ -n "$b" ]; then CONFIG_ERREUR="branche invalide dans .maj/depot"; fi
 fi
+if [ ! -f "$AUTORISES" ]; then
+  {
+    echo "# Dépôts de référence que l'interface web peut choisir (une adresse par ligne)."
+    echo "# Le dépôt par défaut ($DEPOT_DEFAUT) est toujours autorisé."
+    if [ -n "$u" ] && url_valide "$u" && [ "$u" != "$DEPOT_DEFAUT" ]; then echo "$u"; fi
+  } > "$AUTORISES" && chmod 644 "$AUTORISES"
+fi
+if [ -n "$u" ] && ! url_valide "$u"; then CONFIG_ERREUR="adresse invalide dans .maj/depot"
+elif [ -n "$u" ] && ! depot_autorise "$u"; then CONFIG_ERREUR="dépôt $u absent de $AUTORISES (à y ajouter sur l'hôte)"
+elif [ -n "$u" ]; then DEPOT="$u"; fi
+if [ -n "$b" ] && branche_valide "$b"; then BRANCHE="$b"; elif [ -n "$b" ]; then CONFIG_ERREUR="branche invalide dans .maj/depot"; fi
 REF="reference/$BRANCHE"
 
 STATUT=pret MESSAGE="" VERIFIE_LE="$(precedent verifie_le)" MAJ_LE="$(precedent maj_le)"
 ecrire_etat() {
-  local branche local_sha local_date local_sujet distant retard modifs diverge commits="" sep=""
+  local branche local_sha local_date local_sujet distant retard modifs diverge commits="" sep="" liste="" l
   branche="$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
   local_sha="$(git rev-parse --short HEAD 2>/dev/null)"
   local_date="$(git log -1 --format=%cI 2>/dev/null)"
@@ -83,12 +103,14 @@ ecrire_etat() {
     [ -n "$sha" ] || continue
     commits+="$sep{\"sha\": $(json "$sha"), \"date\": $(json "$date"), \"sujet\": $(json "$sujet")}"; sep=", "
   done < <(git log --format='%h%x09%cI%x09%s' -n 30 "HEAD..$REF" 2>/dev/null)
+  sep=""
+  while IFS= read -r l; do liste+="$sep$(json "$l")"; sep=", "; done < <(autorises)
   cat > "$ETAT.tmp" <<EOF
 {"statut": $(json "$STATUT"), "message": $(json "$MESSAGE"), "action": $(json "$action"),
  "branche": $(json "$branche"), "local": $(json "$local_sha"), "local_date": $(json "$local_date"),
  "local_sujet": $(json "$local_sujet"), "distant": $(json "$distant"), "retard": ${retard:-0},
  "depot": $(json "$DEPOT"), "depot_branche": $(json "$BRANCHE"), "depot_defaut": $([ "$DEPOT" = "$DEPOT_DEFAUT" ] && [ "$BRANCHE" = "$BRANCHE_DEFAUT" ] && echo true || echo false),
- "config_erreur": $(json "$CONFIG_ERREUR"), "diverge": $diverge,
+ "config_erreur": $(json "$CONFIG_ERREUR"), "depots_autorises": [$liste], "diverge": $diverge,
  "modifs_locales": $modifs, "commits": [$commits],
  "verifie_le": $(json "$VERIFIE_LE"), "maj_le": $(json "$MAJ_LE"), "ecrit_le": $(json "$(maintenant)")}
 EOF

@@ -1,13 +1,13 @@
 <!doctype html>
-<html lang="fr">
+<html lang="{{ langue() }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>{{ 'Créer le compte' if mode == 'installation' else 'Connexion' }} — MCP Memory</title>
+<title>{{ _('Créer le compte') if mode == 'installation' else _c('authentification', 'Connexion') }} — MCP Memory</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231c1c1e'/%3E%3Cpath d='M9 11l7-4 7 4v10l-7 4-7-4z' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=10">
+<link rel="stylesheet" href="/static/style.css?v=48">
 </head>
 <body class="page-auth">
 <main class="auth">
@@ -17,30 +17,42 @@
   </div>
   <form method="post" class="carte formulaire auth-carte" action="/{{ mode }}">
     {% if mode == 'installation' %}
-      <h1>Créer le compte</h1>
-      <p class="note">Première ouverture de l'interface : choisissez l'identifiant et le mot de passe
-         qui protégeront l'accès. Le mot de passe est stocké haché sur le serveur.</p>
+      <h1>{{ _("Créer le compte") }}</h1>
+      <p class="note">{{ _("Première ouverture de l'interface : choisissez l'identifiant et le mot de passe qui protégeront l'accès. Le mot de passe est stocké haché sur le serveur.") }}</p>
+      {% if not jeton %}<p class="note">{{ _m("Le jeton d'installation figure dans le journal du serveur : {commande}", commande='<code>docker compose logs web</code>'|safe) }}</p>{% endif %}
     {% else %}
-      <h1>Connexion</h1>
+      <h1>{{ _c("authentification", "Connexion") }}</h1>
       <input type="hidden" name="suite" value="{{ suite }}">
     {% endif %}
     {% if erreur %}<p class="alerte">{{ erreur }}</p>{% endif %}
-    <label>Identifiant
+    {% if mode == 'installation' %}
+      <label>{{ _("Jeton d'installation") }}
+        <input name="jeton" value="{{ jeton }}" required autocomplete="off" spellcheck="false" autocapitalize="none"
+               {{ 'autofocus' if not jeton }}></label>
+    {% endif %}
+    <label>{{ _("Identifiant") }}
       <input name="identifiant" value="{{ identifiant }}" autocomplete="username" autocapitalize="none"
-             spellcheck="false" required {{ 'autofocus' if not identifiant }}></label>
-    <label>Mot de passe
+             spellcheck="false" required {{ 'autofocus' if not identifiant and (mode != 'installation' or jeton) }}></label>
+    <label>{{ _("Mot de passe") }}
       <input type="password" name="mdp" required {{ 'autofocus' if identifiant }}
              autocomplete="{{ 'new-password' if mode == 'installation' else 'current-password' }}"
              {% if mode == 'installation' %}minlength="10"{% endif %}></label>
     {% if mode == 'installation' %}
-      <label>Confirmation
+      <label>{{ _("Confirmation") }}
         <input type="password" name="confirmation" autocomplete="new-password" minlength="10" required></label>
-      <button class="primaire">Créer le compte</button>
+      <button class="primaire">{{ _("Créer le compte") }}</button>
     {% else %}
-      <label class="case"><input type="checkbox" name="souvenir" value="1" checked> Rester connecté 30 jours</label>
-      <button class="primaire">Se connecter</button>
+      <label class="case"><input type="checkbox" name="souvenir" value="1" checked> {{ _("Rester connecté 30 jours") }}</label>
+      <button class="primaire">{{ _("Se connecter") }}</button>
     {% endif %}
   </form>
+  {% set ici_complet = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
+  <nav class="langues" aria-label="{{ _('Langue') }}">
+    {% for code, nom in LANGUES.items() %}
+    {% if code == langue() %}<span aria-current="true">{{ nom }}</span>
+    {% else %}<a href="/langue/{{ code }}?suite={{ ici_complet|urlencode }}" lang="{{ code }}">{{ nom }}</a>{% endif %}
+    {% endfor %}
+  </nav>
 </main>
 </body>
 </html>

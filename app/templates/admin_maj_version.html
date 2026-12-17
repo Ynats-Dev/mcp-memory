@@ -2,12 +2,11 @@
 {% block onglet %}
 {% if not etat.installe %}
 <section class="carte">
-  <h2>Service de mise à jour non installé</h2>
-  <p>Pour des raisons de sécurité, l'interface n'a accès ni à Docker ni au dépôt : un petit service
-     de l'hôte s'en charge. À installer une fois sur le serveur :</p>
+  <h2>{{ _("Service de mise à jour non installé") }}</h2>
+  <p>{{ _("Pour des raisons de sécurité, l'interface n'a accès ni à Docker ni au dépôt : un petit service de l'hôte s'en charge. À installer une fois sur le serveur :") }}</p>
   <pre>cd /opt/mcp-memory && git pull && docker compose up -d
 sudo scripts/installer-maj.sh</pre>
-  <p class="note">Puis recharger cette page.</p>
+  <p class="note">{{ _("Puis recharger cette page.") }}</p>
 </section>
 {% else %}
 <section class="carte" id="maj">
@@ -16,27 +15,43 @@ sudo scripts/installer-maj.sh</pre>
     <span id="maj-message" class="maj-message"></span>
   </div>
   <dl class="maj-versions">
-    <dt>En service</dt><dd id="maj-version"></dd>
-    <dt>Dépôt</dt><dd id="maj-distant"></dd>
-    <dt>Dernière vérification</dt><dd id="maj-verifie"></dd>
-    <dt>Dernière mise à jour</dt><dd id="maj-maj"></dd>
+    <dt>{{ _("En service") }}</dt><dd id="maj-version"></dd>
+    <dt>{{ _("Dépôt") }}</dt><dd id="maj-distant"></dd>
+    <dt>{{ _("Dernière vérification") }}</dt><dd id="maj-verifie"></dd>
+    <dt>{{ _("Dernière mise à jour") }}</dt><dd id="maj-maj"></dd>
   </dl>
   <div id="maj-alerte"></div>
-  <p id="maj-lien-journal" class="alerte" hidden><span>Échec : voir le <a href="/admin/mise-a-jour/journal">journal de la dernière opération</a>.</span></p>
+  <p id="maj-lien-journal" class="alerte" hidden><span>{{ _m("Échec : voir le {lien}.", lien='<a href="/admin/mise-a-jour/journal">'|safe ~ _("journal de la dernière opération") ~ '</a>'|safe) }}</span></p>
   <div id="maj-commits"></div>
   <div class="actions">
     <button type="button" id="maj-appliquer" class="primaire">
-      <svg viewBox="0 0 24 24" class="ic"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Mettre à jour et redémarrer</button>
-    <button type="button" id="maj-verifier">Vérifier maintenant</button>
+      <svg viewBox="0 0 24 24" class="ic"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>{{ _("Mettre à jour et redémarrer") }}</button>
+    <button type="button" id="maj-verifier">{{ _("Vérifier maintenant") }}</button>
   </div>
-  <p class="note">La mise à jour récupère le dépôt de référence (onglet <a href="/admin/mise-a-jour/depot">Dépôt de référence</a>) puis reconstruit et redémarre les conteneurs
-     (une à deux minutes) ; les documents ne sont pas touchés. Claude Desktop peut demander à être relancé
-     si la liste des outils MCP a changé.</p>
+  <p class="note">{{ _m("La mise à jour récupère le dépôt de référence (onglet {lien}) puis reconstruit et redémarre les conteneurs (une à deux minutes) ; les documents ne sont pas touchés. Claude Desktop peut demander à être relancé si la liste des outils MCP a changé.", lien='<a href="/admin/mise-a-jour/depot">'|safe ~ _("Dépôt de référence") ~ '</a>'|safe) }}</p>
 </section>
 
 <script id="maj-etat" type="application/json">{{ etat|tojson }}</script>
-<script>
+{% set T = {
+  "hote": _("Le service de l'hôte ne répond pas."), "transmise": _("Demande transmise au serveur…"),
+  "recherche": _("Recherche de mises à jour…"), "encours": _("Mise à jour en cours (git pull, reconstruction)…"),
+  "echec": _("Échec."), "dispo1": _("{n} mise à jour disponible"), "dispoN": _("{n} mises à jour disponibles"),
+  "ajour": _("À jour"), "disponible": _("Disponible"), "attente": _("En cours"), "probleme": _("Problème"),
+  "inconnue": _("inconnue"),
+  "a_hote": _("La demande n'a pas été prise en charge. Sur le serveur : {statut} (ou relancer {script})."),
+  "a_config": _("Configuration du dépôt de référence refusée par l'hôte : {erreur}."),
+  "a_verifier": _("Le dépôt de référence a changé depuis la dernière vérification : cliquer sur « Vérifier maintenant »."),
+  "a_diverge": _("La version installée ne vient pas de l'historique de ce dépôt : « Mettre à jour » alignera le serveur sur {branche} de ce dépôt."),
+  "a_locales": _("Le dossier du serveur contient des modifications locales : la mise à jour sera refusée tant qu'elles existent."),
+  "a_decalage": _("La version en service ({version}) diffère du dépôt local ({local}) : « Mettre à jour » reconstruira les conteneurs."),
+  "nouveautes": _("Nouveautés"), "terminee": _("Mise à jour terminée."), "redemarrage": _("Redémarrage de l'application…"),
+  "impossible": _("Demande impossible."),
+  "confirmer": _("L'interface et le serveur MCP seront indisponibles une à deux minutes."),
+  "confirmer_titre": _("Mettre à jour et redémarrer ?"), "confirmer_bouton": _("Mettre à jour")
+} %}
+<script nonce="{{ csp_nonce(request) }}">
 (function () {
+  var T = {{ T|tojson }};
   var etat = JSON.parse(document.getElementById("maj-etat").textContent);
   var $ = function (id) { return document.getElementById(id); };
   var suivi = null, redemarrage = false, coupure = false, versionAvant = etat.version, majAvant = etat.maj_le;
@@ -44,7 +59,7 @@ sudo scripts/installer-maj.sh</pre>
   function quand(iso) {
     if (!iso) return "—";
     var d = new Date(iso);
-    return isNaN(d) ? iso : d.toLocaleString("fr-FR", {dateStyle: "medium", timeStyle: "short"});
+    return isNaN(d) ? iso : d.toLocaleString(document.documentElement.lang, {dateStyle: "medium", timeStyle: "short"});
   }
   function esc(t) { var e = document.createElement("span"); e.textContent = t == null ? "" : t; return e.innerHTML; }
   function enCours(e) { return e.en_attente || e.statut === "verification" || e.statut === "mise_a_jour"; }
@@ -52,39 +67,40 @@ sudo scripts/installer-maj.sh</pre>
   function afficher(e, texteForce, classeForce) {
     var classe, texte;
     if (texteForce) { classe = classeForce; texte = texteForce; }
-    else if (e.hote_inactif) { classe = "ko"; texte = "Le service de l'hôte ne répond pas."; }
-    else if (e.en_attente) { classe = "attente"; texte = "Demande transmise au serveur…"; }
-    else if (e.statut === "verification") { classe = "attente"; texte = "Recherche de mises à jour…"; }
-    else if (e.statut === "mise_a_jour") { classe = "attente"; texte = "Mise à jour en cours (git pull, reconstruction)…"; }
-    else if (e.statut === "erreur") { classe = "ko"; texte = e.message || "Échec."; }
-    else if (e.disponible) { classe = "dispo"; texte = e.retard + " mise(s) à jour disponible(s)"; }
-    else { classe = "ok"; texte = "À jour"; }
+    else if (e.hote_inactif) { classe = "ko"; texte = T.hote; }
+    else if (e.en_attente) { classe = "attente"; texte = T.transmise; }
+    else if (e.statut === "verification") { classe = "attente"; texte = T.recherche; }
+    else if (e.statut === "mise_a_jour") { classe = "attente"; texte = T.encours; }
+    else if (e.statut === "erreur") { classe = "ko"; texte = e.message || T.echec; }
+    else if (e.disponible) { classe = "dispo"; texte = UI.tn(T.dispo1, T.dispoN, e.retard); }
+    else { classe = "ok"; texte = T.ajour; }
     var p = $("maj-pastille");
     p.className = "pastille " + classe;
-    p.textContent = {ok: "À jour", dispo: "Disponible", attente: "En cours", ko: "Problème"}[classe] || "";
+    p.textContent = {ok: T.ajour, dispo: T.disponible, attente: T.attente, ko: T.probleme}[classe] || "";
     $("maj-message").textContent = texte;
 
     $("maj-version").innerHTML = e.version
       ? "<code>" + esc(e.version) + "</code>" + (e.local === e.version && e.local_sujet ? " — " + esc(e.local_sujet) : "")
         + (e.local_date && e.local === e.version ? " <span class='note'>(" + quand(e.local_date) + ")</span>" : "")
-      : "inconnue";
+      : esc(T.inconnue);
     $("maj-distant").innerHTML = (e.distant ? "<code>" + esc(e.distant) + "</code> " : "")
       + (e.depot ? "<span class='note'>" + esc(e.depot) + " · " + esc(e.depot_branche) + "</span>" : (e.distant ? "" : "—"));
     $("maj-verifie").textContent = quand(e.verifie_le);
     $("maj-maj").textContent = quand(e.maj_le);
 
     var alertes = [];
-    if (e.hote_inactif) alertes.push("La demande n'a pas été prise en charge. Sur le serveur : <code>systemctl status mcp-memory-maj.path</code> (ou relancer <code>sudo scripts/installer-maj.sh</code>).");
-    if (e.config_erreur) alertes.push("Configuration du dépôt de référence refusée par l'hôte : " + esc(e.config_erreur) + ".");
-    if (e.config_a_verifier && !enCours(e)) alertes.push("Le dépôt de référence a changé depuis la dernière vérification : cliquer sur « Vérifier maintenant ».");
-    if (e.diverge && e.disponible && !enCours(e)) alertes.push("La version installée ne vient pas de l'historique de ce dépôt : « Mettre à jour » alignera le serveur sur <code>" + esc(e.depot_branche) + "</code> de ce dépôt.");
-    if (e.modifs_locales) alertes.push("Le dossier du serveur contient des modifications locales : la mise à jour sera refusée tant qu'elles existent.");
-    if (e.decalage && !enCours(e)) alertes.push("La version en service (<code>" + esc(e.version) + "</code>) diffère du dépôt local (<code>" + esc(e.local) + "</code>) : « Mettre à jour » reconstruira les conteneurs.");
+    var code = function (t) { return "<code>" + esc(t) + "</code>"; };
+    if (e.hote_inactif) alertes.push(UI.t(esc(T.a_hote), {statut: code("systemctl status mcp-memory-maj.path"), script: code("sudo scripts/installer-maj.sh")}));
+    if (e.config_erreur) alertes.push(UI.t(esc(T.a_config), {erreur: esc(e.config_erreur)}));
+    if (e.config_a_verifier && !enCours(e)) alertes.push(esc(T.a_verifier));
+    if (e.diverge && e.disponible && !enCours(e)) alertes.push(UI.t(esc(T.a_diverge), {branche: code(e.depot_branche)}));
+    if (e.modifs_locales) alertes.push(esc(T.a_locales));
+    if (e.decalage && !enCours(e)) alertes.push(UI.t(esc(T.a_decalage), {version: code(e.version), local: code(e.local)}));
     $("maj-alerte").innerHTML = alertes.map(function (a) { return "<p class='alerte'><span>" + a + "</span></p>"; }).join("");
 
     var c = e.commits || [];
     $("maj-commits").innerHTML = c.length
-      ? "<h2>Nouveautés</h2><div class='journal'>" + c.map(function (x) {
+      ? "<h2>" + esc(T.nouveautes) + "</h2><div class='journal'>" + c.map(function (x) {
           return "<div class='ligne'><span class='sha'>" + esc(x.sha) + "</span><span class='msg'>" + esc(x.sujet)
             + "</span><span class='qui'>" + quand(x.date) + "</span></div>"; }).join("") + "</div>"
       : "";
@@ -106,7 +122,7 @@ sudo scripts/installer-maj.sh</pre>
         if (redemarrage) {
           var fini = !enCours(e) && (coupure || e.version !== versionAvant || e.maj_le !== majAvant || e.statut === "erreur");
           if (fini && e.statut !== "erreur") {
-            afficher(e, e.message || "Mise à jour terminée.", "ok");
+            afficher(e, e.message || T.terminee, "ok");
             setTimeout(function () { location.reload(); }, 1500);
             return;
           }
@@ -118,7 +134,7 @@ sudo scripts/installer-maj.sh</pre>
       .catch(function () {
         if (redemarrage) {  // conteneur web en cours de redémarrage
           coupure = true;
-          afficher(etat, "Redémarrage de l'application…", "attente");
+          afficher(etat, T.redemarrage, "attente");
         }
         suivi = setTimeout(suivre, 3000);
       });
@@ -131,14 +147,17 @@ sudo scripts/installer-maj.sh</pre>
         if (!d.ok) { redemarrage = false; afficher(etat, d.message, "ko"); return; }
         etat.en_attente = true; afficher(etat); suivre();
       })
-      .catch(function () { redemarrage = false; afficher(etat, "Demande impossible.", "ko"); });
+      .catch(function () { redemarrage = false; afficher(etat, T.impossible, "ko"); });
   }
 
   $("maj-verifier").addEventListener("click", function () { demander("verifier"); });
   $("maj-appliquer").addEventListener("click", function () {
-    if (!confirm("Mettre à jour et redémarrer l'application ?\nL'interface et le serveur MCP seront indisponibles une à deux minutes.")) return;
-    redemarrage = true; coupure = false; versionAvant = etat.version; majAvant = etat.maj_le;
-    demander("appliquer");
+    UI.confirmer(T.confirmer, {titre: T.confirmer_titre, bouton: T.confirmer_bouton})
+      .then(function (ok) {
+        if (!ok) return;
+        redemarrage = true; coupure = false; versionAvant = etat.version; majAvant = etat.maj_le;
+        demander("appliquer");
+      });
   });
 
   afficher(etat);

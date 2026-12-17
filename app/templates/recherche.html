@@ -1,29 +1,33 @@
 {% extends "base.html" %}
-{% block titre %}Recherche « {{ q }} » — MCP Memory{% endblock %}
+{% block titre %}{{ _("Recherche « {q} »", q=q) }} — MCP Memory{% endblock %}
 {% block contenu %}
-<nav class="fil-ariane"><a href="/">Accueil</a><span>/</span><span>Recherche</span></nav>
-<form action="/" method="get" class="grande-recherche compacte" role="search">
+<nav class="fil-ariane"><a href="/">{{ _("Accueil") }}</a><span>/</span><span>{{ _("Recherche") }}</span></nav>
+{# Sur ordinateur, la requête est modifiable dans la barre latérale : ce champ ne sert qu'au mobile. #}
+<form action="/" method="get" class="grande-recherche compacte seulement-mobile" role="search">
   <svg viewBox="0 0 24 24" class="ic"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg>
-  <input type="search" name="q" value="{{ q }}" aria-label="Rechercher dans tous les documents">
-  <button class="primaire">Rechercher</button>
+  <input type="search" name="q" value="{{ q }}" aria-label="{{ _('Rechercher dans tous les documents') }}">
+  <button class="primaire">{{ _("Rechercher") }}</button>
 </form>
-<p class="sous">{{ resultats|length }} document{{ 's' if resultats|length > 1 }} contien{{ 'nen' if resultats|length > 1 else 'ne' }}t « {{ q }} »
+{% if resultats or nb_archives %}
+<p class="sous">{% if partiel %}{{ _n("{n} document proche de « {q} »", "{n} documents proches de « {q} »", resultats|length, q=q) }}{% else %}{{ _n("{n} document pour « {q} »", "{n} documents pour « {q} »", resultats|length, q=q) }}{% endif %}
   {% if nb_archives %}·
-    {% if archives %}<a href="/?q={{ q|urlencode }}">masquer les {{ nb_archives }} archive{{ 's' if nb_archives > 1 }}</a>
-    {% else %}<a href="/?q={{ q|urlencode }}&amp;archives=1">inclure {{ nb_archives }} archive{{ 's' if nb_archives > 1 }}</a>{% endif %}
+    {% if archives %}<a href="/?q={{ q|urlencode }}">{{ _n("masquer l'archive", "masquer les {n} archives", nb_archives) }}</a>
+    {% else %}<a href="/?q={{ q|urlencode }}&amp;archives=1">{{ _n("inclure {n} archive", "inclure {n} archives", nb_archives) }}</a>{% endif %}
   {% endif %}
-  <span class="note">· sans tenir compte des accents ni des majuscules</span></p>
+  <span class="note">· {{ _("sans tenir compte des accents, des majuscules ni des pluriels") }}{% if partiel %} · {{ _("aucun document ne contient tous les mots") }}{% endif %}</span></p>
+{% endif %}
 
 {% for doc, extraits in resultats %}
   <a class="resultat" href="/doc/{{ doc.chemin }}?q={{ q|urlencode }}">
     <span class="resultat-tete">
       <strong>{{ doc.titre }}</strong>
-      {% if 'archive' in doc.tags %}<span class="pastille">archive</span>{% endif %}
-      <span class="ligne-meta"><span class="tag">{{ titres.get(doc.categorie, 'Sans projet') }}</span> {{ tailles[doc.chemin]|tokens }}</span>
+      {% if 'archive' in doc.tags %}<span class="pastille">{{ _("archive") }}</span>{% endif %}
+      <span class="ligne-meta"><span class="tag">{{ titres.get(doc.categorie, _('Sans projet')) }}</span> {{ tailles[doc.chemin]|tokens }}</span>
     </span>
     {% for e in extraits %}<span class="extrait">{{ e }}</span>{% endfor %}
   </a>
 {% else %}
-  <div class="vide"><h2>Aucun résultat</h2><p>Tous les mots doivent apparaître dans le même document. Essayez moins de mots ou un synonyme.</p></div>
+  <div class="vide vide-recherche"><h2>{{ _("Aucun résultat pour « {q} »", q=q) }}</h2>
+    <p>{{ _("Essayez moins de mots ou un synonyme. La recherche ignore les accents, les majuscules et les pluriels.") }}</p></div>
 {% endfor %}
 {% endblock %}

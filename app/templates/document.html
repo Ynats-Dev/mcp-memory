@@ -1,9 +1,10 @@
 {% extends "base.html" %}
+{% from "_sante.html" import titre_contradiction %}
 {% block titre %}{{ doc.titre }} — MCP Memory{% endblock %}
 {% block contenu %}
 <nav class="fil-ariane">
-  <a href="/">Accueil</a><span>/</span>
-  {% if projet %}<a href="/projet/{{ projet.slug }}">{{ projet.titre }}</a>{% else %}<span>Sans projet</span>{% endif %}
+  <a href="/">{{ _("Accueil") }}</a><span>/</span>
+  {% if projet %}<a href="/projet/{{ projet.slug }}">{{ projet.titre }}</a>{% else %}<span>{{ _("Sans projet") }}</span>{% endif %}
   {% if sous_projet %}<span>/</span><a href="/projet/{{ sous_projet.slug }}">{{ sous_projet.titre }}</a>{% endif %}
 </nav>
 
@@ -11,28 +12,44 @@
 {% if directives and not version %}
   <div class="bandeau-directives">
     <svg viewBox="0 0 24 24" class="ic"><path d="M6 3h12v18l-6-4-6 4z"/></svg>
-    <span><strong>Directives globales.</strong> Ce document est transmis à Claude à chaque connexion au serveur MCP,
-      dans tous les clients (claude.ai, Desktop, VS Code, Claude Code). Restez bref : chaque ligne est chargée
-      dans chaque conversation{% if taille > 2000 %} — <strong>au-delà de ~2k tokens, seul un renvoi est transmis</strong>{% endif %}.</span>
+    <span><strong>{{ _("Directives globales.") }}</strong> {{ _("Ce document est transmis à Claude à chaque connexion au serveur MCP, dans tous les clients (claude.ai, Desktop, VS Code, Claude Code). Restez bref : chaque ligne est chargée dans chaque conversation.") }}{% if taille > 2000 %} <strong>{{ _("Au-delà de ~2k tokens, seul un renvoi est transmis.") }}</strong>{% endif %}</span>
   </div>
 {% elif procedure and not version %}
   <div class="bandeau-directives">
     <svg viewBox="0 0 24 24" class="ic"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></svg>
-    <span><strong>Procédure.</strong> Son titre est listé dans les instructions du serveur : Claude la lit avant
-      d'effectuer la tâche qu'elle couvre.</span>
+    <span><strong>{{ _("Procédure.") }}</strong> {{ _("Son titre est listé dans les instructions du serveur : Claude la lit avant d'effectuer la tâche qu'elle couvre.") }}</span>
+  </div>
+{% endif %}
+{% set alertes_doc, contradictions_doc = sante_doc %}
+{% if alertes_doc or contradictions_doc %}
+  <div class="bandeau-sante {{ 'a-corriger' if contradictions_doc or alertes_doc|selectattr('niveau', 'equalto', 'important')|list }}">
+    <svg viewBox="0 0 24 24" class="ic"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+    <ul>
+    {% for c in contradictions_doc %}
+      <li><strong>{{ _("Contradiction.") }}</strong> {{ titre_contradiction(c) }}{{ _(" :") }}
+        {% for valeur, chemins in c.valeurs %}<code>{{ valeur }}</code> {% set autres = chemins|reject('equalto', doc.chemin)|list %}{% if doc.chemin in chemins %}{{ _("ici") }}{% if autres %} {{ _("et") }} {% endif %}{% endif %}{% if autres %}{{ _("dans") }} {% for ch in autres %}<a href="/doc/{{ ch }}"><code>{{ ch }}</code></a>{{ ', ' if not loop.last }}{% endfor %}{% endif %}{{ _(' ; ') if not loop.last else '.' }}{% endfor %}</li>
+    {% endfor %}
+    {% for a in alertes_doc %}
+      {% if a.genre == 'a_reverifier' %}
+      <li class="avec-action"><span><strong>{{ _("À revérifier.") }}</strong> {{ _("Ni modifié ni confirmé depuis {duree} : relire, puis confirmer ou corriger.", duree=anciennete) }}</span>
+        <form method="post" action="/verifier/{{ doc.chemin }}"><button class="petit">{{ _("Marquer comme vérifié") }}</button></form></li>
+      {% else %}
+      <li><strong>{{ _('À corriger.') if a.niveau == 'important' else _('Conseil.') }}</strong> {{ a.message[:1]|upper }}{{ a.message[1:] }}.</li>
+      {% endif %}
+    {% endfor %}
+    </ul>
   </div>
 {% endif %}
 {% if version %}
   <div class="alerte">
-    <span>Vous consultez l'ancienne version <code>{{ version }}</code>. <a href="/doc/{{ doc.chemin }}">Voir la version actuelle</a></span>
+    <span>{{ _m("Vous consultez l'ancienne version {version}.", version='<code>'|safe ~ version ~ '</code>'|safe) }} <a href="/doc/{{ doc.chemin }}">{{ _("Voir la version actuelle") }}</a></span>
     <form method="post" action="/restaurer/{{ doc.chemin }}"><input type="hidden" name="version" value="{{ version }}">
-      <button class="primaire">Restaurer cette version</button></form>
+      <button class="primaire">{{ _("Restaurer cette version") }}</button></form>
   </div>
 {% elif 'archive' in doc.tags %}
   <div class="bandeau-archive">
     <svg viewBox="0 0 24 24" class="ic"><path d="M4 7h16v3H4zM5 10v9h14v-9M10 14h4"/></svg>
-    <span><strong>Archive.</strong> Journal ou ancienne version conservé pour mémoire : Claude ne le lit que sur demande
-      et la recherche l'ignore par défaut. L'état actuel est dans les autres documents du projet.</span>
+    <span><strong>{{ _("Archive.") }}</strong> {{ _("Journal ou ancienne version conservé pour mémoire : Claude ne le lit que sur demande et la recherche l'ignore par défaut. L'état actuel est dans les autres documents du projet.") }}</span>
   </div>
 {% endif %}
 
@@ -40,45 +57,52 @@
   <div>
     <h1>{{ doc.titre }}</h1>
     <div class="meta-doc">
-      <button type="button" class="chemin-copiable" data-copie="{{ doc.chemin }}" title="Copier le chemin (pour Claude)"><code>{{ doc.chemin }}</code>
+      <button type="button" class="chemin-copiable" data-copie="{{ doc.chemin }}" title="{{ _('Copier le chemin (pour Claude)') }}"><code>{{ doc.chemin }}</code>
         <svg viewBox="0 0 24 24" class="ic"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V6a1 1 0 0 1 1-1h9"/></svg></button>
       <span>{{ taille|tokens }}</span>
-      {% if sommaire %}<span>{{ sommaire|length }} section{{ 's' if sommaire|length > 1 }}</span>{% endif %}
-      <span>modifié le {{ doc.maj|date_fr }}</span>
+      {% if sommaire %}<span>{{ _n("{n} section", "{n} sections", sommaire|length) }}</span>{% endif %}
+      <span>{{ _("modifié le {date}", date=doc.maj|date_fr) }}</span>
+      {% if doc.verifie and doc.verifie > doc.maj %}<span>{{ _("vérifié le {date}", date=doc.verifie|date_fr) }}</span>{% endif %}
       {% for t in doc.tags if t not in doc.conteneur.split('/') %}<span class="tag">{{ t }}</span>{% endfor %}
     </div>
   </div>
   {% if not version %}
   <div class="actions">
     <details class="deroulant menu-plus">
-      <summary class="bouton" aria-label="Plus d'actions">
-        <svg viewBox="0 0 24 24" class="ic"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></svg>Plus</summary>
+      <summary class="bouton" aria-label="{{ _("Plus d'actions") }}">
+        <svg viewBox="0 0 24 24" class="ic"><circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/></svg>{{ _("Plus") }}</summary>
       <div class="deroulant-panneau liste-actions">
         <details class="sous-action">
-          <summary class="action"><svg viewBox="0 0 24 24" class="ic"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M10 13.5h5M13 11l2.5 2.5L13 16"/></svg>Déplacer ou renommer</summary>
+          <summary class="action"><svg viewBox="0 0 24 24" class="ic"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M10 13.5h5M13 11l2.5 2.5L13 16"/></svg>{{ _("Déplacer ou renommer") }}</summary>
           <form method="post" action="/deplacer/{{ doc.chemin }}" class="formulaire">
-            <label>Projet
+            <label>{{ _("Projet") }}
               <select name="projet">
-                <option value="" {{ 'selected' if not projet }}>— Sans projet —</option>
+                <option value="" {{ 'selected' if not projet }}>— {{ _("Sans projet") }} —</option>
                 {% for p in projets %}<option value="{{ p.slug }}" {{ 'selected' if p.slug == doc.conteneur }}>{{ p.titre }}</option>
                   {% for sp in p.sous_projets %}<option value="{{ sp.slug }}" {{ 'selected' if sp.slug == doc.conteneur }}>&nbsp;&nbsp;↳ {{ sp.titre }}</option>{% endfor %}
                 {% endfor %}
               </select></label>
-            <label>Nom <small class="note">minuscules, chiffres, tirets</small>
-              <input name="nom" value="{{ doc.chemin.split('/')[-1] }}" pattern="[a-z0-9][a-z0-9\-]*" required></label>
-            <div class="actions"><button class="primaire">Déplacer</button></div>
-            <p class="note">L'historique suit le document.</p>
+            <label>{{ _("Nom") }} <small class="note">{{ _("minuscules, chiffres, tirets") }}</small>
+              <input name="nom" value="{{ doc.chemin.split('/')[-1] }}" pattern="[a-z0-9][a-z0-9\-]*" required data-erreur="{{ _('Minuscules, chiffres et tirets (ex. serveur-nas).') }}"></label>
+            <div class="actions"><button class="primaire">{{ _("Déplacer") }}</button></div>
+            <p class="note">{{ _("L'historique suit le document.") }}</p>
           </form>
         </details>
-        <a class="action" href="#versions"><svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>Versions précédentes
-          <small>{{ revisions|length }} version{{ 's' if revisions|length > 1 }}</small></a>
-        <form method="post" action="/supprimer/{{ doc.chemin }}" onsubmit="return confirm('Supprimer ce document ? Il restera récupérable dans l\'historique.')">
-          <button class="action danger"><svg viewBox="0 0 24 24" class="ic"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>Supprimer
-            <small>récupérable dans l'historique</small></button></form>
+        {% if verifiable %}
+        <form method="post" action="/verifier/{{ doc.chemin }}">
+          <button class="action"><svg viewBox="0 0 24 24" class="ic"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>{{ _("Marquer comme vérifié") }}
+            <small>{{ _("contenu toujours exact, sans le modifier") }}</small></button></form>
+        {% endif %}
+        <a class="action" href="#versions"><svg viewBox="0 0 24 24" class="ic"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>{{ _("Versions précédentes") }}
+          <small>{{ _n("{n} version", "{n} versions", revisions|length) }}</small></a>
+        <form method="post" action="/supprimer/{{ doc.chemin }}" data-confirmer="{{ _("Il restera récupérable dans l'historique.") }}"
+              data-confirmer-titre="{{ _('Supprimer « {titre} » ?', titre=doc.titre) }}" data-confirmer-bouton="{{ _('Supprimer') }}" data-confirmer-danger>
+          <button class="action danger"><svg viewBox="0 0 24 24" class="ic"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>{{ _("Supprimer") }}
+            <small>{{ _("récupérable dans l'historique") }}</small></button></form>
       </div>
     </details>
     <a class="bouton primaire" href="/editer/{{ doc.chemin }}">
-      <svg viewBox="0 0 24 24" class="ic"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>Modifier</a>
+      <svg viewBox="0 0 24 24" class="ic"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>{{ _("Modifier") }}</a>
   </div>
   {% endif %}
 </header>
@@ -86,28 +110,29 @@
 <div class="barre-trouve" id="barre-trouve" hidden>
   <svg viewBox="0 0 24 24" class="ic"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4-4"/></svg>
   <span id="trouve-etat"></span>
-  <button type="button" id="trouve-prec" aria-label="Occurrence précédente">↑</button>
-  <button type="button" id="trouve-suiv" aria-label="Occurrence suivante">↓</button>
-  <a class="lien petit" id="trouve-fermer" href="">Effacer</a>
+  <button type="button" id="trouve-prec" aria-label="{{ _('Occurrence précédente') }}">↑</button>
+  <button type="button" id="trouve-suiv" aria-label="{{ _('Occurrence suivante') }}">↓</button>
+  <a class="lien petit" id="trouve-fermer" href="">{{ _("Effacer") }}</a>
 </div>
 
 <div class="doc-mise-en-page {{ 'sans-sommaire' if sommaire|length < 2 }}">
   {% if sommaire|length >= 2 %}
-  <nav class="sommaire" aria-label="Sommaire">
-    <p class="sommaire-titre">Sommaire</p>
+  <nav class="sommaire" aria-label="{{ _('Sommaire') }}">
+    <p class="sommaire-titre">{{ _("Sommaire") }}</p>
     <ol>
     {% set base = sommaire|map(attribute=1)|min %}
     {% for n, niveau, titre, tokens in sommaire %}
-      <li class="niv-{{ niveau - base }}"><a href="#s-{{ n }}"><span>{{ titre }}</span><span class="sommaire-taille">{{ tokens|tokens|replace(' tokens','') }}</span></a></li>
+      <li class="niv-{{ niveau - base }}"><a href="#s-{{ n }}"><span>{{ titre }}</span><span class="sommaire-taille">{{ tokens|tokens|replace(' tokens','') }}</span></a>
+        {%- if numeros %}<a class="modifier-section" href="/editer/{{ doc.chemin }}?section={{ numeros[loop.index0] }}" title="{{ _('Modifier cette section') }}" aria-label="{{ _('Modifier la section « {titre} »', titre=titre) }}"><svg viewBox="0 0 24 24" class="ic"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg></a>{% endif %}</li>
     {% endfor %}
     </ol>
   </nav>
   {% endif %}
-  <article class="prose carte-lecture">{{ doc.contenu|sans_titre(doc.titre)|markdown|ancres_titres|cases|liens_documents|safe }}</article>
+  <article class="prose carte-lecture"{% if numeros %} data-sections="{{ numeros|join(' ') }}" data-chemin="{{ doc.chemin }}"{% endif %}>{{ doc.contenu|sans_titre(doc.titre)|markdown|ancres_titres|cases|liens_documents|safe }}</article>
 </div>
 
 <details class="bloc versions" id="versions">
-  <summary class="titre-bloc"><h2>Versions <span class="n">{{ revisions|length }}</span></h2><span class="note">chaque modification est conservée</span></summary>
+  <summary class="titre-bloc"><h2>{{ _("Versions") }} <span class="n">{{ revisions|length }}</span></h2><span class="note">{{ _("chaque modification est conservée") }}</span></summary>
   <ol class="fil">
   {% for r in revisions %}
     <li><a href="/doc/{{ doc.chemin }}?version={{ r.sha }}">{{ r.message }}</a>
@@ -116,7 +141,7 @@
   </ol>
 </details>
 
-<script>
+<script nonce="{{ csp_nonce(request) }}">
 // Arrivée depuis la recherche (?q=) : surligner les occurrences, sans tenir compte des accents ni de la casse.
 (function () {
   var q = new URLSearchParams(location.search).get("q");
@@ -147,17 +172,35 @@
   var barre = document.getElementById("barre-trouve"), etat = document.getElementById("trouve-etat");
   barre.hidden = false;
   document.getElementById("trouve-fermer").href = location.pathname;
-  if (!marques.length) { etat.textContent = "« " + q + " » n'apparaît pas dans le texte affiché (titre ou tags seulement)."; return; }
+  if (!marques.length) { etat.textContent = UI.t({{ _("« {q} » n'apparaît pas dans le texte affiché (titre ou tags seulement).")|tojson }}, {q: q}); return; }
   function aller(i) {
     if (courant >= 0) marques[courant].classList.remove("actuelle");
     courant = (i + marques.length) % marques.length;
     marques[courant].classList.add("actuelle");
     marques[courant].scrollIntoView({block: "center", behavior: "smooth"});
-    etat.textContent = "« " + q + " » : " + (courant + 1) + " sur " + marques.length;
+    etat.textContent = UI.t({{ _("« {q} » : {i} sur {n}")|tojson }}, {q: q, i: courant + 1, n: marques.length});
   }
   document.getElementById("trouve-suiv").addEventListener("click", function () { aller(courant + 1); });
   document.getElementById("trouve-prec").addEventListener("click", function () { aller(courant - 1); });
   aller(0);
+})();
+
+(function () {
+  // Titres du document : lien « modifier cette section » (visible au survol et au clavier)
+  var article = document.querySelector(".carte-lecture[data-sections]");
+  if (!article) return;
+  var numeros = article.dataset.sections.split(" ");
+  numeros.forEach(function (numero, i) {
+    var titre = document.getElementById("s-" + (i + 1));
+    if (!titre) return;
+    var lien = document.createElement("a");
+    lien.className = "modifier-section";
+    lien.href = "/editer/" + article.dataset.chemin + "?section=" + encodeURIComponent(numero);
+    lien.title = {{ _("Modifier cette section")|tojson }};
+    lien.setAttribute("aria-label", UI.t({{ _("Modifier la section « {titre} »")|tojson }}, {titre: titre.textContent}));
+    lien.innerHTML = '<svg viewBox="0 0 24 24" class="ic"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>';
+    titre.appendChild(lien);
+  });
 })();
 
 (function () {
@@ -170,7 +213,7 @@
     });
   });
   // Sommaire : section en cours de lecture
-  var liens = Array.prototype.slice.call(document.querySelectorAll(".sommaire a"));
+  var liens = Array.prototype.slice.call(document.querySelectorAll('.sommaire a[href^="#"]'));
   if (!liens.length || !("IntersectionObserver" in window)) return;
   var parId = {};
   liens.forEach(function (a) { parId[a.getAttribute("href").slice(1)] = a; });

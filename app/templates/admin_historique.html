@@ -1,6 +1,6 @@
 {% extends "espace.html" %}
 {% block onglet %}
-<p class="note">{{ revisions|length }} dernière{{ 's' if revisions|length > 1 }} version{{ 's' if revisions|length > 1 }} du contexte (documents, projets, règles) ; cliquer pour voir le détail d'une modification.</p>
+<p class="note">{{ _n("{n} dernière version du contexte (documents, projets, règles) ; cliquer pour voir le détail d'une modification.", "{n} dernières versions du contexte (documents, projets, règles) ; cliquer pour voir le détail d'une modification.", revisions|length) }}</p>
 <div class="journal">
 {% set ns = namespace(jour='') %}
 {% for r in revisions %}

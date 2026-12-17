@@ -1,47 +1,137 @@
 {% extends "base.html" %}
-{% block titre %}{% if doc %}Modifier « {{ doc.titre }} »{% else %}Nouveau document{% endif %} — MCP Memory{% endblock %}
+{% block titre %}{% if section %}{{ _("Modifier « {titre} »", titre=section.titre) }}{% elif doc %}{{ _("Modifier « {titre} »", titre=doc.titre) }}{% else %}{{ _("Nouveau document") }}{% endif %} — MCP Memory{% endblock %}
 {% block contenu %}
 <nav class="fil-ariane">
-  <a href="/">Accueil</a><span>/</span>
-  {% if doc %}<a href="/doc/{{ doc.chemin }}">{{ doc.titre }}</a><span>/</span><span>Modifier</span>{% else %}<span>Nouveau</span>{% endif %}
+  <a href="/">{{ _("Accueil") }}</a><span>/</span>
+  {% if doc %}<a href="/doc/{{ doc.chemin }}">{{ doc.titre }}</a><span>/</span><span>{{ _("Modifier") }}</span>{% else %}<span>{{ _("Nouveau") }}</span>{% endif %}
 </nav>
 <header class="page-tete">
-  <h1>{% if doc %}Modifier « {{ doc.titre }} »{% else %}Nouveau document{% endif %}</h1>
+  <div>
+    {% if section %}
+      <p class="surtitre">{{ _("Section {numero}", numero=section.numero) }} · {{ doc.titre }}</p>
+      <h1>{{ _("Modifier « {titre} »", titre=section.titre) }}</h1>
+      <p class="sous">{{ _("Seule cette section est modifiée, sous-sections comprises.") }}
+        <a href="/editer/{{ doc.chemin }}">{{ _("Modifier tout le document") }}</a></p>
+    {% else %}
+      <h1>{% if doc %}{{ _("Modifier « {titre} »", titre=doc.titre) }}{% else %}{{ _("Nouveau document") }}{% endif %}</h1>
+    {% endif %}
+  </div>
 </header>
 
-<form method="post" action="/enregistrer" class="edition">
+<form method="post" action="/enregistrer" class="edition" id="edition">
   <input type="hidden" name="base" value="{{ base }}">
+  {% if section %}<input type="hidden" name="section" value="{{ section.numero }}">{% endif %}
   {% if erreur_secret %}
   <div class="alerte"><span>{{ erreur_secret }}</span>
-    <label class="case"><input type="checkbox" name="autoriser_secrets" value="1"> Enregistrer quand même (faux positif)</label></div>
+    <label class="case"><input type="checkbox" name="autoriser_secrets" value="1"> {{ _("Enregistrer quand même (faux positif)") }}</label></div>
   {% endif %}
+  {% if section %}
+    <input type="hidden" name="chemin" value="{{ doc.chemin }}">
+  {% else %}
   <div class="champs {{ 'quatre' if not doc }}">
     {% if doc %}
-    <label>Chemin <small>changer : bouton « Déplacer » du document</small>
+    <label>{{ _("Chemin") }} <small>{{ _("changer : bouton « Déplacer » du document") }}</small>
       <input name="chemin" value="{{ doc.chemin }}" readonly></label>
     {% else %}
-    <label>Projet <small>dossier du document</small>
+    <label>{{ _("Projet") }} <small>{{ _("dossier du document") }}</small>
       <select name="projet">
-        <option value="">— Sans projet —</option>
+        <option value="">— {{ _("Sans projet") }} —</option>
         {% for p in projets %}<option value="{{ p.slug }}" {{ 'selected' if p.slug == projet }}>{{ p.titre }}</option>
           {% for sp in p.sous_projets %}<option value="{{ sp.slug }}" {{ 'selected' if sp.slug == projet }}>&nbsp;&nbsp;↳ {{ sp.titre }}</option>{% endfor %}
         {% endfor %}
       </select></label>
-    <label>Nom <small>minuscules, chiffres, tirets</small>
-      <input name="nom" value="{{ nom_doc|default('') }}" required pattern="[a-z0-9][a-z0-9\-]*" placeholder="serveur-nas" autofocus></label>
+    <label>{{ _("Nom") }} <small>{{ _("minuscules, chiffres, tirets") }}</small>
+      <input name="nom" value="{{ nom_doc|default('') }}" required pattern="[a-z0-9][a-z0-9\-]*" data-erreur="{{ _('Minuscules, chiffres et tirets (ex. serveur-nas).') }}" placeholder="serveur-nas" autofocus></label>
     {% endif %}
-    <label>Titre <small>par défaut : premier « # »</small>
+    <label>{{ _("Titre") }} <small>{{ _("par défaut : premier « # »") }}</small>
       <input name="titre" value="{{ doc.titre if doc else '' }}"></label>
-    <label>Tags <small>séparés par des virgules</small>
+    <label>{{ _("Tags") }} <small>{{ _("séparés par des virgules") }}</small>
       <input name="tags" value="{{ doc.tags|join(', ') if doc else '' }}"></label>
   </div>
-  <label>Contenu <small>Markdown</small>
-    <textarea name="contenu" rows="26" spellcheck="false">{{ doc.contenu if doc else '' }}</textarea></label>
-  <label>Message <small>ce qui change et pourquoi</small>
+  {% endif %}
+
+  <div class="editeur" id="editeur" data-mode="texte">
+    <div class="editeur-barre">
+      <span class="editeur-libelle" id="libelle-contenu">{{ _('Texte de la section') if section else _('Contenu') }} <small>Markdown</small></span>
+      <div class="segments" role="group" aria-label="{{ _('Affichage') }}">
+        <button type="button" data-mode="texte" aria-pressed="true">{{ _("Texte") }}</button>
+        <button type="button" data-mode="cote" aria-pressed="false" class="seulement-large">{{ _("Côte à côte") }}</button>
+        <button type="button" data-mode="apercu" aria-pressed="false">{{ _("Aperçu") }}</button>
+      </div>
+    </div>
+    <div class="editeur-zones">
+      <textarea name="contenu" rows="26" spellcheck="false" aria-labelledby="libelle-contenu" {{ 'autofocus' if doc }}>{{ texte|default('') }}</textarea>
+      <div class="editeur-apercu prose" aria-live="polite" aria-label="{{ _('Aperçu') }}"></div>
+    </div>
+  </div>
+
+  <label>{{ _("Message") }} <small>{{ _("ce qui change et pourquoi") }}{% if section %} {{ _("(par défaut : « Modification de la section « {titre} » »)", titre=section.titre) }}{% endif %}</small>
     <input name="message" value="{{ message_saisi|default('') }}"></label>
   <div class="barre-actions">
-    <button class="primaire">Enregistrer</button>
-    <a class="lien" href="{{ '/doc/' ~ doc.chemin if doc else ('/projet/' ~ projet if projet else '/') }}">Annuler</a>
+    <button class="primaire">{{ _("Enregistrer") }}</button>
+    <a class="lien" href="{{ '/doc/' ~ doc.chemin if doc else ('/projet/' ~ projet if projet else '/') }}">{{ _("Annuler") }}</a>
+    <span class="note seulement-ordinateur"><kbd class="touche-enregistrer">⌘S</kbd> {{ _("pour enregistrer") }}</span>
   </div>
 </form>
+
+<script nonce="{{ csp_nonce(request) }}">
+(function () {
+  var form = document.getElementById("edition"), editeur = document.getElementById("editeur");
+  var zone = form.querySelector("textarea[name=contenu]"), apercu = editeur.querySelector(".editeur-apercu");
+  var boutons = editeur.querySelectorAll(".segments button");
+  var mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  var initial = new FormData(form), modifie = false, envoi = false, minuterie = null, dernier = null;
+  form.querySelectorAll(".touche-enregistrer").forEach(function (k) { k.textContent = mac ? "⌘S" : "Ctrl S"; });
+
+  // Aperçu : rendu par le serveur (mêmes filtres que la page du document), au plus toutes les 300 ms.
+  function rafraichir() {
+    if (editeur.dataset.mode === "texte" || zone.value === dernier) return;
+    dernier = zone.value;
+    var donnees = new FormData();
+    donnees.append("contenu", zone.value);
+    fetch("/apercu", {method: "POST", body: donnees, credentials: "same-origin"})
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function (html) { apercu.innerHTML = html || '<p class="note">' + {{ _("(vide)")|tojson }} + '</p>'; })
+      .catch(function () { apercu.innerHTML = '<p class="note">' + {{ _("Aperçu indisponible.")|tojson }} + '</p>'; });
+  }
+  function choisir(mode, memoriser) {
+    if (mode === "cote" && window.matchMedia("(max-width: 1100px)").matches) mode = "texte";
+    editeur.dataset.mode = mode;
+    boutons.forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.mode === mode ? "true" : "false"); });
+    if (memoriser) try { localStorage.setItem("editeur-mode", mode); } catch (e) { /* stockage refusé */ }
+    rafraichir();
+  }
+  boutons.forEach(function (b) { b.addEventListener("click", function () { choisir(b.dataset.mode, true); }); });
+  var memorise = null;
+  try { memorise = localStorage.getItem("editeur-mode"); } catch (e) { /* stockage refusé */ }
+  choisir(memorise || "texte", false);
+
+  zone.addEventListener("input", function () {
+    clearTimeout(minuterie);
+    minuterie = setTimeout(rafraichir, 300);
+  });
+
+  // Modifications non enregistrées : prévenir avant de quitter la page.
+  form.addEventListener("input", function () {
+    var actuel = new FormData(form);
+    modifie = false;
+    actuel.forEach(function (v, k) { if (initial.get(k) !== v) modifie = true; });
+  });
+  form.addEventListener("submit", function () { envoi = true; });
+  // Navigation dans l'application : confirmation par l'application (UI.surSortie). Fermeture de l'onglet ou
+  // rechargement : seul le navigateur peut intervenir, avec sa propre alerte.
+  UI.surSortie(function () { return modifie && !envoi; });
+  window.addEventListener("beforeunload", function (e) {
+    if (modifie && !envoi && !UI.sortieAutorisee()) { e.preventDefault(); e.returnValue = ""; }
+  });
+
+  // ⌘S / Ctrl+S : enregistrer (validation du formulaire comprise).
+  document.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      if (form.requestSubmit) form.requestSubmit(); else form.submit();
+    }
+  });
+})();
+</script>
 {% endblock %}
